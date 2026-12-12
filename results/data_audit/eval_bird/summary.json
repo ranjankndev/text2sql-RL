@@ -1,0 +1,12 @@
+{
+  "file": "eval_bird.jsonl",
+  "rows": 120,
+  "rows_with_issues": 119,
+  "issues": {
+    "bird | plan:grain_not_canonical": 119,
+    "bird | plan:joins_ok_fails_even_with_canonical_grain": 17,
+    "bird | gold:fails": 14,
+    "bird | gold:slow_over_0.5s": 9,
+    "bird | length:gold_completion_may_exceed_512_tokens": 1
+  }
+}

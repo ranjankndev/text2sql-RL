@@ -1,0 +1,43 @@
+# Stage 2 settings shared by BOTH RL arms. Arms differ only in reward.include_plan.
+inherit: base.yaml
+
+model:
+  init: "{checkpoints}/arm1_sft/merged"   # both arms start from merged Arm 1
+
+data:
+  train_file: "{generated}/grpo_filtered.jsonl"   # written by scripts/filter_pool.py
+
+reward:
+  include_plan: true                      # overridden per arm
+
+resume: auto        # auto: continue from the last complete checkpoint | none: start over | <path to checkpoint-N>
+
+guard:
+  max_kl: 0.15                            # stop if KL stays above this for 2 logs in a row (writes KL_STOPPED)
+  keep_checkpoints: [50, 100, 150]        # evaluated steps, never pruned
+  keep_last: 2                            # plus the newest 2, so a crash loses at most save_steps
+
+grpo:                                     # passed as-is to trl.GRPOConfig
+  loss_type: dr_grpo
+  scale_rewards: "none"                   # keeps the 0.25 partial-credit cap 4x below an exec match
+  mask_truncated_completions: true
+  beta: 0.02
+  num_generations: 8
+  per_device_train_batch_size: 8          # completions; 8 x 8 accum = 64 = 8 prompts x 8 rollouts per step
+  gradient_accumulation_steps: 8          # (8 not 16 per micro-batch: banking prompts are ~5k tokens)
+  learning_rate: 2.0e-5
+  warmup_steps: 10
+  lr_scheduler_type: constant_with_warmup
+  max_steps: 150
+  max_completion_length: 512
+  temperature: 0.9
+  bf16: true
+  gradient_checkpointing: true
+  logging_steps: 5
+  save_steps: 10                          # ~12 min of training at most is lost on a crash
+  save_total_limit: null                  # pruning is done by guard.keep_checkpoints / keep_last
+  use_vllm: true
+  vllm_mode: colocate
+  vllm_gpu_memory_utilization: 0.35
+  vllm_max_model_length: 7168             # longest prompt ~5k tokens + 512 completion; TRL 1.20 never truncates prompts
+  report_to: wandb                        # or none

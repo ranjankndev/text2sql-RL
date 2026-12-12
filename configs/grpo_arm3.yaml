@@ -1,0 +1,5 @@
+# Arm 3: plan + execution reward (R_format + R_plan + R_exec).
+inherit: grpo_common.yaml
+run_name: arm3_grpo_plan
+reward:
+  include_plan: true

@@ -1,0 +1,70 @@
+# Shared settings. Every other config inherits this file.
+# Strings may use {base}, {checkpoints}, {results}, {logs}, {data_dir}; they are filled in at load time.
+
+seed: 42
+
+# Every output of a run lives in runs/<run_id>/. scripts/pipeline.sh sets it: run_<YYYYmmdd_HHMMSS> for a full run,
+# sample_<YYYYmmdd_HHMMSS>_<model> for a sample rehearsal. Scripts started by hand without it write to runs/manual/.
+run_id: manual
+
+model:
+  base: Qwen/Qwen3.5-4B          # fallback: Qwen/Qwen3-4B (same settings)
+  dtype: bfloat16
+
+paths:                           # relative to the script/ folder
+  data_dir: ../dataset/combined/data/processed   # input data, read only
+  db_root: ../dataset/combined                   # db_path / witness_db_paths in the data are relative to this
+  checkpoints: "runs/{run}/checkpoints"          # models and adapters of this run
+  results: "runs/{run}/results"                  # predictions, metrics, comparison of this run
+  generated: "runs/{run}/data"                   # files this run creates (filtered GRPO pool)
+  logs: "runs/{run}/logs"                        # one timestamped log per attempt of each step
+
+data:
+  limit: null                    # cap rows per file (used by dry runs)
+
+prompt:
+  system: |
+    You are an expert SQLite analyst. Answer with exactly two blocks and nothing else.
+    First a plan, with these four lines in this order:
+    <plan>
+    tables: <comma-separated base tables>
+    joins: <table.col = table.col; ...> or NONE
+    grain: <aggregate expressions, keep DISTINCT> or ROW
+    filters: <predicates in plain text>
+    </plan>
+    Then one SQLite query in a ```sql fenced block.
+  # Used only when a target sets one_shot: true (the untrained base model, Arm 0).
+  one_shot:
+    user: |
+      Schema:
+      CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT);
+      CREATE TABLE accounts (account_id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(customer_id), dpd INTEGER);
+      Question: How many customers have an account at least 30 days past due?
+    assistant: |
+      <plan>
+      tables: customers, accounts
+      joins: accounts.customer_id = customers.customer_id
+      grain: COUNT(DISTINCT customers.customer_id)
+      filters: accounts.dpd >= 30
+      </plan>
+      ```sql
+      SELECT COUNT(DISTINCT c.customer_id)
+      FROM customers AS c
+      JOIN accounts AS a ON a.customer_id = c.customer_id
+      WHERE a.dpd >= 30;
+      ```
+
+lora:                            # all language-model linear layers (never the vision tower)
+  r: 32
+  lora_alpha: 64
+  lora_dropout: 0.0
+  bias: none
+  task_type: CAUSAL_LM
+  # q/k/v/o: full-attention layers (1 in 4 in Qwen3.5); in_proj_qkv/in_proj_z/out_proj: its linear-attention layers
+  # (the other 3 in 4); gate/up/down: MLP of every layer. Names a model lacks are ignored (e.g. Qwen3-4B).
+  target_modules: [q_proj, k_proj, v_proj, o_proj, in_proj_qkv, in_proj_z, out_proj, gate_proj, up_proj, down_proj]
+
+sql:                             # SQLite sandbox used by rewards and evaluation
+  timeout_s: 2.0
+  max_rows: 10000
+  workers: 8

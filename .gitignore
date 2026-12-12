@@ -1,0 +1,8 @@
+runs/
+pulled/
+wandb/
+logs/
+__pycache__/
+*.pyc
+.pytest_cache/
+requirements.lock.txt.bak

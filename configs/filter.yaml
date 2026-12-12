@@ -1,0 +1,13 @@
+# Difficulty filter: sample 8 answers per GRPO pool prompt with Arm 1 and keep prompts solved 1..7 times,
+# plus a fixed slice of 0/8 prompts shared by both arms (hypothesis H4).
+inherit: eval.yaml
+
+filter:
+  target: arm1
+  input_file: grpo_pool.jsonl
+  output_file: "{generated}/grpo_filtered.jsonl"
+  zero_slice: 40
+
+eval:
+  n: 8
+  temperature: 0.9

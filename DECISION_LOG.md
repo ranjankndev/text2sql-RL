@@ -1,0 +1,122 @@
+# Decision log
+
+## Day 1 — 2026-12-12 (Sat)
+
+1. **Gate metrics** (real data in `../dataset/combined`, run on the laptop with `pytest -v`): 7 passed, 2 failed.
+   - Gate 0 disjoint BIRD splits: **pass** (0 shared databases). No duplicate ids across the four files.
+   - Gate 1 CPU checks (partial-credit cap, CTE handling, 100-rollout sandbox speed): **pass**.
+   - Gate 1 gold plan rate: **fail**. Full 0.15 on gold SFT traces: BIRD 42%, banking 100%, telecom 83%.
+   - Gate 0 witness separation: **fail**. Eval-Custom has 78 items (spec 80); only 6 have `trap_sql`, only the 28 banking items have witness DBs.
+2. **Decisions taken (code side, reversible)**
+   - Plan verifier, grain definition fixed to the spec's intent: grain = aggregates of the **outermost SELECT** (DISTINCT kept,
+     all must appear in the plan), else `ROW`. Before, any aggregate anywhere in the query (subquery, ORDER BY) counted.
+   - Plan verifier bug fixed: `CROSS JOIN` to a CTE (one-row scalar) is no longer penalised; base-table CROSS JOIN still is.
+   - Collision gap / W-EX@1 computed on the witness subset only (28 banking items); EX@1 also reported per domain.
+   - Long banking prompts (~5k tokens): SFT `max_length` 6144; GRPO micro-batch 8 x 8 accumulation (same 64 completions per step);
+     vLLM context 7168. TRL 1.20 does not truncate prompts.
+   - Code reads the dataset in place (`paths.db_root`); the dataset folder is never written. Generated files go to `data/generated/`.
+3. **Open, needs the researcher**
+   - **Data fix (Gate 1):** DONE 12:55 (see update below). 1,061 / 1,061 gold records earn the full plan reward.
+   - **Gate 0 witness test (APPROVED by researcher 13:02):** accept a recorded deviation instead of building 80 trap items:
+     witness separation checked on the 6 items with `trap_sql`; W-EX@1 and collision gap on the 28 banking items; all
+     Eval-Custom findings stay labelled exploratory. `tests/test_gates.py` changed accordingly (docstring records it).
+   - Gold answers up to ~1,900 characters: the longest may exceed the 512-token completion limit (masked if truncated).
+   - BIRD is 82% of the GRPO pool; custom domains get little RL weight unless upsampled.
+4. **Surprises**: the plan grammar differed between the BIRD pack (column lists), telecom builder (`GROUP BY …`, `one row per …`)
+   and the spec (`ROW` / aggregates). One shared rule now defines it.
+5. **Commit**: — (not a git repo yet)   **GPU instance**: none rented
+
+### Update 12:55 — data fix applied
+- `dataset/combined/_build/fix_plans.py` applied (also hooked into the end of `build.py`); originals kept in
+  `data/processed/../processed_before_plan_fix/`. Changed only: grain line (gold_completion + final messages turn) and 54
+  eval join graphs. Re-running changes 0 rows. SHA256SUMS updated for the 8 changed files; 13/13 non-database checksums ok.
+- `pytest`: **8 passed, 1 failed** — Gate 1 gold plan rate now passes; only the Gate 0 witness test fails (decision pending).
+- Audit after fix: no plan, format, gold-result, schema or witness issues in any file. Informational only: 8 answers near
+  the 512-token limit (~470 est.), 2 cold-cache gold timings just over 0.5 s.
+
+### Update 13:05 — extra validation (laptop, fixed data, databases on local disk)
+- Leakage: 0 eval questions and 0 eval SQL shapes seen in training; 0 SFT questions in the GRPO pool; 0 duplicate questions.
+- Prompts: every gold table appears in its prompt's DDL; every BIRD `evidence` is in its prompt; 0 `LIMIT` without `ORDER BY`.
+- Reward on real DBs: gold scores the maximum on 1,061/1,061 (Arm 3 1.20, Arm 2 1.05); wrong-result answers max 0.25.
+  Correct SQL without a plan scores 1.00 (format and plan unpaid, execution paid) — by design.
+- Reward speed: 64 answers (one GRPO step) 0.6–1.0 s; with 8 runaway joins on a 206 MB DB 4.2 s. Far below the 75 s step budget.
+- Time-dependent gold (`now`): 3 items (incl. eval `arcwise_plat_arcwise_full_194`). Gold and answer run together, so kept.
+- **Ambiguous gold (tie at the LIMIT cut-off, different answers possible): 2 items** — eval `arcwise_plat_arcwise_full_1002`
+  (youngest driver appears in many races), GRPO `bird_platinum_plat_train_956` (two professors tie).
+  **Excluded (approved 13:02)** via `EXCLUDE` in `_build/fix_plans.py`: Eval-BIRD 120 -> 119, GRPO pool 687 -> 686.
+  README counts and SHA256SUMS updated.
+
+### Update 18:41 — model and parameter check (laptop)
+- `check_model.py`: Qwen3.5-4B loads as `Qwen3_5ForCausalLM` (text-only); LoRA 42.5M trainable (1.0%), no vision params.
+- `check_model.py --no_model`: **12 PASS, 2 WARN, 0 FAIL.** Nothing truncated: longest SFT prompt+answer 4,726 / 6,144
+  (BANKQ_0057); longest GRPO prompt 4,267 + 512 = 4,779 / 7,168; longest eval prompt incl. one-shot 4,417 + 512 / 7,168.
+- WARN accepted: 1 GRPO gold answer over 512 tokens (`bird_platinum_plat_train_340`; truncated answers are masked) and
+  1 Eval-BIRD gold over 512 (`arcwise_plat_arcwise_full_1482`; unwinnable for every arm equally, caps EX@1 at 118/119).
+  Eval budget kept at 512 to match training.
+
+### Update 22:50 — machine workflow best practices (1-4 adopted)
+1. Official vLLM Docker image as the base (PyTorch/CUDA/vLLM pre-matched); `setup` keeps an installed vLLM/torch and
+   installs only the rest; pytorch/pytorch remains the fallback if SSH does not come up with the vLLM image.
+2. `setup` pre-downloads the base and rehearsal models (3 retries) into HF_HOME=/workspace/.hf_cache.
+3. Code in a private GitHub repo, data in a private HF dataset repo; every SFT/GRPO run records its git commit and
+   whether the code had uncommitted changes; compare_arms reports both arms' commits; gpu_check.sh warns on dirty code.
+4. `scripts/spend_guard.sh <hours>`: stops (not destroys) the instance after N hours, warning 30 min before.
+- Rehearsal on a cheap 24 GB card (RTX 3090/4090) first, then the real run on a 48 GB card.
+
+### Update 22:45 — machine and library checks
+- `scripts/gpu_check.sh` (adapted from the agentic project's check): run first on a fresh machine, before installing.
+  Free GPU memory (40 GB default), CUDA driver >= 13.0, bf16 (compute capability >= 8), leftover GPU processes (--clean
+  stops ours), disk, RAM, CPU, internet (HF + PyPI), code and data present. Never moves run folders (runs resume in place).
+- `scripts/check_env.py` + `pipeline.sh setup`: install, then verify PyTorch sees the GPU (real bf16 op), transformers
+  and vLLM support Qwen3.5 as a text model (Qwen3_5ForCausalLM), TRL accepts every SFT/GRPO setting, W&B / hf when needed.
+  Working versions frozen to requirements.lock.txt and used as constraints on any later machine.
+- Order on a new machine: gpu_check.sh -> pipeline.sh setup -> pipeline.sh preflight -> dry -> base ...
+
+### Update 22:35 — standard text-to-SQL metrics added
+- Every evaluation now also reports Soft-F1 (BIRD Mini-Dev), R-VES (BIRD Mini-Dev; 5 timed runs after a warm-up,
+  correct answers only; bins in configs/eval.yaml), and table/column schema-linking precision/recall vs gold.
+- Optional `vote` stage: 8 samples (temperature 0.8) for Arm 1, Arm 2 and Arm 3 at step 150; maj@k and pass@k for k =
+  1, 4, 8 from the same samples; vote by execution result, tie -> earliest sample. Compare step adds McNemar on maj@8.
+  Chosen 8 (not 4/5): 4 and 5 come free from the same samples, pass@8 matches the filter, fewer ties, common in papers.
+- Soft-F1 / R-VES definitions written from memory of the BIRD Mini-Dev code (no web access): verify before citing.
+- Tests: 27 pass (6 new, hand-computed cases for every new metric).
+
+### Update 22:20 — standard diagnostics added
+- Health report now also judges entropy (collapse: WARN < 50% of start, FAIL < 30%) and mean answer length (WARN > 1.5x
+  start or >= 400 tokens; FAIL >= 450 of 512). Written automatically to logs/health_<time>.log every 10 min during `rl`.
+- metrics.json now has the standard BIRD breakdown by difficulty (difficulty_orig), plus by complexity and domain.
+- Web search is not enabled for this account, so the survey of RL text-to-SQL metrics (Arctic-Text2SQL-R1, Databricks,
+  SQL-R1, Reasoning-SQL) was answered from knowledge up to mid-2026 and must be verified before citing.
+
+### Update 22:10 — monitoring and GPU tuning
+- `scripts/watch_run.py` / `pipeline.sh watch`: mid-run health report from checkpoint metric history (every 10 steps):
+  progress, s/step, ETA, stall detection, every metric vs the runbook bands, verdict; held-out scores when present.
+- `rl` stage now scores each arm right after it trains (same total time): Arm 2 held-out EX@1 available at ~4 h.
+- `run_stage.sh` records GPU utilization/memory every 5 s per step (`.gpu.csv`) and prints a `[gpu]` summary; Gate 3
+  tuning table (keep micro-batch x accumulation = 64; decide before Arm 2; identical for both arms).
+- Monitoring can never stop training (`|| true`, tolerant of half-written files) — found by testing the stage flow.
+
+### Update 21:20 — operations: restartability, runs, rehearsal (code side, tested)
+- Every run in its own timestamped folder `runs/run_<YYYYmmdd_HHMMSS>/` (rehearsals: `runs/sample_<...>_<model>/`); one
+  timestamped log per step attempt; nothing is overwritten. One entry point: `scripts/pipeline.sh <stage>`, stopping at gates.
+- `dry` stage = end-to-end rehearsal on sample records (Arm 0 eval -> SFT -> Arm 1 eval -> filter -> Arm 2 -> Arm 3 with a
+  forced crash + resume -> eval -> comparison -> summary). Must pass before any full stage.
+- GRPO resumes from the last complete checkpoint (transformers writes trainer_state.json last and has no temp folder, so
+  completeness is checked); saves every 10 steps, keeps 50/100/150 + newest 2. SFT resumes per epoch / merges only.
+- KL guard no longer saves the diverged state; it marks KL_STOPPED and exits 3; auto-resume refuses until a clean
+  checkpoint is chosen. Filter never overwrites; Arm 1 never rebuilt silently; atomic writes everywhere.
+- Ablation integrity automatic: per-arm training-file and code hashes + config diff in compare_arms.py.
+- Run locked to one base model (MODEL_LOCK.txt). Preflight fails fast on missing W&B login (would hang), low disk, no GPU.
+- Off-machine backup: `scripts/backup.sh` -> private HF repo every 15 min; restore documented in README.
+- LoRA now also targets Qwen3.5's linear-attention layers (in_proj_qkv, in_proj_z, out_proj; 3 of every 4 layers),
+  not only q/k/v/o (1 in 4). vLLM 0.35 supports Qwen3_5ForCausalLM and LoRA on these modules; the dry run confirms it.
+  Fallback if vLLM rejects the adapter: remove the three names from configs/base.yaml (both arms identical either way).
+- Tests: 21 pass (incl. 13 crash/resume cases). Orchestration tested with stand-in steps: crash+resume, re-run continues
+  the same run, NEW_RUN=1 makes a new folder, a failing step stops the stage and a re-run continues it.
+
+### Data fixes
+
+Full audit and the single list of dataset changes (with drop-in code): see `DATASET_FIXES.md`.
+Grain rule (final): outermost-SELECT aggregates with aliases replaced by table names, DISTINCT kept; else ROW
+(`t2s.plan_verifier.canonical_grain`). Also: 7 undeclared key joins added to `join_graph` for 3 eval databases.
+Code: gold SQL now gets a 10 s limit (cold-cache first runs reached 1.5 s); model SQL keeps 2 s.

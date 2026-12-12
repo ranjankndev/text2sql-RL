@@ -1,0 +1,17 @@
+# CPU work (data checks, rewards, tests, statistics)
+sqlglot
+pyyaml
+pytest
+datasets
+
+# Training and evaluation (GPU box): installed by `bash scripts/pipeline.sh setup`, which then checks them
+# (scripts/check_env.py) and freezes the working versions to requirements.lock.txt for every later machine.
+trl>=1.20
+peft
+transformers>=5.0          # Qwen3.5 text-only class (Qwen3_5ForCausalLM)
+vllm                       # installs its matching torch; check_env.py verifies Qwen3_5ForCausalLM support
+torch
+accelerate
+huggingface_hub            # hf CLI: model downloads (setup), backups (scripts/backup.sh)
+packaging
+wandb

@@ -1,0 +1,5 @@
+# Arm 2: execution-only reward (R_format + R_exec). R_plan is still computed and logged, but not paid.
+inherit: grpo_common.yaml
+run_name: arm2_grpo_exec
+reward:
+  include_plan: false

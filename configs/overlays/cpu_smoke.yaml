@@ -1,0 +1,32 @@
+# Overlay for a laptop CPU check (no GPU, no vLLM). Use together with dry_run.yaml:
+#   -o configs/overlays/dry_run.yaml -o configs/overlays/cpu_smoke.yaml
+# Slow, but proves data, chat template, rewards, LoRA, merge and checkpoint saving all work.
+model:
+  base: Qwen/Qwen3-0.6B
+  dtype: float32
+
+data:
+  limit: 4
+
+sft:
+  bf16: false
+  gradient_checkpointing: false
+  max_length: 6144
+
+grpo:
+  bf16: false
+  gradient_checkpointing: false
+  use_vllm: false
+  max_steps: 2
+  num_generations: 2
+  per_device_train_batch_size: 2
+  max_completion_length: 64
+  save_steps: 2
+
+eval:
+  backend: hf
+  max_tokens: 64
+  batch_size: 2
+
+filter:
+  zero_slice: 1

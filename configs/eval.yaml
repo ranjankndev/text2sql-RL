@@ -1,0 +1,34 @@
+# Held-out evaluation. Pick what to score with --target (arm0, arm1, arm2_s50, arm3_s150, ...).
+inherit: base.yaml
+
+eval:
+  splits: [eval_bird.jsonl, eval_custom.jsonl]
+  backend: vllm                  # vllm on GPU, hf for CPU smoke tests
+  n: 1
+  temperature: 0.0               # greedy
+  max_tokens: 512
+  batch_size: 8                  # hf backend only
+  gpu_memory_utilization: 0.85
+  max_lora_rank: 32
+  max_model_len: 7168
+  # BIRD Mini-Dev R-VES: for each correct answer, time gold and prediction (mean of `repeats` runs after a warm-up),
+  # ratio = gold / prediction, mapped to a reward by these bins [min ratio, reward]; wrong answers score 0.
+  # Bins as remembered from BIRD Mini-Dev's reference code: verify against it before publishing.
+  r_ves:
+    repeats: 5
+    bins: [[2.0, 1.25], [1.0, 1.0], [0.5, 0.75], [0.25, 0.5], [0.0, 0.25]]
+
+# Optional `vote` stage: sample n answers per question, run them, vote by execution result (tie: earliest sample).
+# Reports maj@k and pass@k for every k in ks from the SAME samples (first k of n). Written next to the greedy results.
+vote:
+  n: 8
+  temperature: 0.8
+  ks: [1, 4, 8]
+  targets: [arm1, arm2_s150, arm3_s150]
+
+# armX_sN means: model of armX plus the LoRA adapter saved at step N.
+targets:
+  arm0: {model: "{base}", one_shot: true}
+  arm1: {model: "{checkpoints}/arm1_sft/merged"}
+  arm2: {model: "{checkpoints}/arm1_sft/merged", adapter_dir: "{checkpoints}/arm2_grpo_exec"}
+  arm3: {model: "{checkpoints}/arm1_sft/merged", adapter_dir: "{checkpoints}/arm3_grpo_plan"}

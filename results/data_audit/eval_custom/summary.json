@@ -1,0 +1,9 @@
+{
+  "file": "eval_custom.jsonl",
+  "rows": 78,
+  "rows_with_issues": 64,
+  "issues": {
+    "c-telecom | plan:grain_not_canonical": 42,
+    "c-banking | plan:grain_not_canonical": 22
+  }
+}

@@ -1,0 +1,32 @@
+# Overlay for the end-to-end rehearsal on sample records: bash scripts/pipeline.sh dry
+# The pipeline gives it its own run folder, runs/sample_<YYYYmmdd_HHMMSS>_<model>/, so it never mixes with a full run.
+# Real model on samples: MODEL=Qwen/Qwen3.5-4B bash scripts/pipeline.sh dry
+model:
+  base: Qwen/Qwen3.5-0.8B          # verified on Hugging Face; use Qwen/Qwen3-0.6B to rehearse the Qwen3-4B fallback
+
+data:
+  limit: 16
+
+sft:
+  num_train_epochs: 1
+  per_device_train_batch_size: 2
+  gradient_accumulation_steps: 1
+
+guard:
+  keep_checkpoints: [6]
+
+grpo:
+  max_steps: 6
+  num_generations: 4
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 1
+  max_completion_length: 256
+  warmup_steps: 0
+  save_steps: 2
+  report_to: none
+
+filter:
+  zero_slice: 2
+
+eval:
+  max_tokens: 256
