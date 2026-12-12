@@ -17,6 +17,23 @@ guard:
   keep_checkpoints: [50, 100, 150]        # evaluated steps, never pruned
   keep_last: 2                            # plus the newest 2, so a crash loses at most save_steps
 
+smoke:                                    # 25-step smoke test in the filter stage (step time, memory, GPU use)
+  max_steps: 25
+  keep_checkpoints: [20]
+
+monitor:                                  # healthy bands used by the health report (watch_run.py); KL limit = guard.max_kl
+  step_seconds_limit: 75
+  r_format_ok: 0.046                      # OK at or above
+  r_format_fail: 0.042                    # FAIL below (between: WARN)
+  kl_warn: 0.10
+  clipped_ok: 0.05
+  clipped_fail: 0.10
+  entropy_warn: 0.5                       # fraction of the starting entropy
+  entropy_fail: 0.3
+  length_growth_warn: 1.5                 # x the starting mean answer length
+  length_warn: 400                        # tokens
+  length_fail: 450
+
 grpo:                                     # passed as-is to trl.GRPOConfig
   loss_type: dr_grpo
   scale_rewards: "none"                   # keeps the 0.25 partial-credit cap 4x below an exec match

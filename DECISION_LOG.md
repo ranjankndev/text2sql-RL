@@ -54,6 +54,17 @@
   1 Eval-BIRD gold over 512 (`arcwise_plat_arcwise_full_1482`; unwinnable for every arm equally, caps EX@1 at 118/119).
   Eval budget kept at 512 to match training.
 
+### Update 23:00 — consolidation and single-source configuration
+- Scripts 16 -> 10: run_stage.sh, backup.sh, spend_guard.sh became pipeline.sh (function / `guard` / `backup` stages);
+  check_env.py + check_model.py -> check.py (--env / --lengths / --model); vote_eval.py -> evaluate.py --vote;
+  cpu_smoke overlay removed (replaced by check.py --model). audit_data.py kept as a data-maintenance tool.
+- Every number in one place: reward weights (base.yaml reward_weights; a test checks the library defaults match),
+  ops intervals and gpu_check thresholds (base.yaml ops), smoke test and health bands (grpo_common.yaml smoke/monitor;
+  KL band = guard.max_kl), rehearsal crash step (dry_run.yaml), vote arms and comparison arms (eval.yaml), minimum
+  library versions (requirements.txt). Evaluated steps come from guard.keep_checkpoints; arms are the grpo_arm*.yaml files.
+- Re-tested: 28 unit tests; stand-in pipeline flows (rehearsal with crash + resume, failing step + re-run, smoke from
+  config, rl with health log, eval, vote, single arm, status, watch, guard, backup) all as before.
+
 ### Update 22:50 — machine workflow best practices (1-4 adopted)
 1. Official vLLM Docker image as the base (PyTorch/CUDA/vLLM pre-matched); `setup` keeps an installed vLLM/torch and
    installs only the rest; pytorch/pytorch remains the fallback if SSH does not come up with the vLLM image.

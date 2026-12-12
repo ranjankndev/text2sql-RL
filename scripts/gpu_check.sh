@@ -11,9 +11,13 @@
 # continued in place after a crash; they are only listed.
 set -u
 ROOT=${T2S_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}   # /workspace (holds script/ and dataset/)
-NEED_GB_GPU=${NEED_GB_GPU:-40}     # free GPU memory needed: 48 GB card (L40S / RTX A6000) for the 4B run
-NEED_GB_DISK=${NEED_GB_DISK:-60}   # model cache ~10 GB, Arm 1 merged ~9 GB, checkpoints, vLLM
-NEED_CUDA=${NEED_CUDA:-13.0}       # CUDA version the driver must support (current vLLM/PyTorch wheels need it)
+# Thresholds: env var > configs/base.yaml ops.gpu_check (if Python + PyYAML are already there) > built-in fallback.
+read -r C_GPU C_DISK C_CUDA < <(python3 -c 'import sys, yaml
+g = yaml.safe_load(open(sys.argv[1]))["ops"]["gpu_check"]; print(g["need_gb_gpu"], g["need_gb_disk"], g["need_cuda"])' \
+  "$(dirname "$0")/../configs/base.yaml" 2>/dev/null || echo "40 60 13.0")
+NEED_GB_GPU=${NEED_GB_GPU:-$C_GPU}     # free GPU memory needed (48 GB card for the 4B run; 20 for a 24 GB rehearsal)
+NEED_GB_DISK=${NEED_GB_DISK:-$C_DISK}  # model cache ~10 GB, Arm 1 merged ~9 GB, checkpoints, vLLM
+NEED_CUDA=${NEED_CUDA:-$C_CUDA}        # CUDA version the driver must support (current vLLM/PyTorch wheels need it)
 fail=0
 ok()   { echo "  OK    $*"; }
 warn() { echo "  WARN  $*"; }

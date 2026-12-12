@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from t2s.config import cli  # noqa: E402
+from t2s.config import cli, load_config  # noqa: E402
 from t2s.data import load_jsonl  # noqa: E402
 from t2s.metrics import mcnemar  # noqa: E402
 
@@ -41,13 +41,16 @@ def integrity(cfg, base: str, treat: str) -> dict:
 
 
 def extra(ap):
-    ap.add_argument("--base", default="arm2")
-    ap.add_argument("--treat", default="arm3")
-    ap.add_argument("--steps", nargs="+", default=["50", "100", "150"])
+    ap.add_argument("--base", help="default: compare.base in eval.yaml")
+    ap.add_argument("--treat", help="default: compare.treat in eval.yaml")
+    ap.add_argument("--steps", nargs="+", help="default: guard.keep_checkpoints of the GRPO config")
 
 
 def main():
     cfg, a = cli(__doc__, "configs/eval.yaml", extra)
+    grpo = load_config(Path(a.config).parent / "grpo_common.yaml", a.overlay, a.set)
+    a.base, a.treat = a.base or cfg["compare"]["base"], a.treat or cfg["compare"]["treat"]
+    a.steps = a.steps or [str(s) for s in grpo["guard"]["keep_checkpoints"]]
     res = Path(cfg["paths"]["results"])
     report = {"ablation_integrity": integrity(cfg, a.base, a.treat)}
     for split in [Path(s).stem for s in cfg["eval"]["splits"]]:

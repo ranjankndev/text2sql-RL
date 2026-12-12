@@ -17,8 +17,8 @@ import sqlglot
 
 
 class ExecutionBackend(Protocol):
-    def score_batch(self, jobs: list[tuple[str, str, str]]) -> list[float]:
-        """(db_path, gold_sql, candidate_sql) -> R_exec in {0.0, 0.05, 1.0}."""
+    def score_batch(self, jobs: list[tuple[str, str, str]], weights: dict | None = None) -> list[float]:
+        """(db_path, gold_sql, candidate_sql) -> R_exec: weights exec_match / exec_runs / 0 (configs/base.yaml)."""
         ...
 
 
@@ -138,11 +138,9 @@ class SingleDBSQLiteBackend:
     def results_match(self, db_path: str, sql_a: str, sql_b: str) -> bool:
         return self.execute(db_path, sql_a, sql_b)["match"]
 
-    def _score(self, job) -> float:
-        r = self.execute(*job)
-        return 1.0 if r["match"] else (0.05 if r["status"] == "ok" else 0.0)
-
-    def score_batch(self, jobs: list[tuple[str, str, str]]) -> list[float]:
+    def score_batch(self, jobs: list[tuple[str, str, str]], weights: dict | None = None) -> list[float]:
         # Threads, not processes: forking a CUDA/vLLM process can hang, and sqlite3 releases the GIL.
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            return list(pool.map(self._score, jobs))
+            results = list(pool.map(lambda j: self.execute(*j), jobs))
+        w = weights or {"exec_match": 1.0, "exec_runs": 0.05}
+        return [w["exec_match"] if r["match"] else (w["exec_runs"] if r["status"] == "ok" else 0.0) for r in results]

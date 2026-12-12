@@ -9,16 +9,16 @@ from .plan_verifier import extract_plan_and_sql, score_plan
 from .sql_exec import ExecutionBackend
 
 
-def make_reward_fn(backend: ExecutionBackend, include_plan: bool, group_size: int):
+def make_reward_fn(backend: ExecutionBackend, include_plan: bool, group_size: int, weights: dict | None = None):
     def total_reward(prompts, completions, db_path, gold_sql, ddl_schema, join_graph, **kw) -> list[float]:
         texts = [c[0]["content"] if isinstance(c, list) else str(c) for c in completions]
         fmt, plan, jobs = [], [], []
         for t, db, gold, ddl, jg in zip(texts, db_path, gold_sql, ddl_schema, join_graph):
-            r_f, r_p, _ = score_plan(t, ddl, jg)
+            r_f, r_p, _ = score_plan(t, ddl, jg, weights)
             fmt.append(r_f)
             plan.append(r_p)
             jobs.append((db, gold, extract_plan_and_sql(t)[1] or ""))
-        execs = backend.score_batch(jobs)
+        execs = backend.score_batch(jobs, weights)
 
         log = kw.get("log_metric")
         if log:

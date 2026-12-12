@@ -15,6 +15,13 @@ sft:
 guard:
   keep_checkpoints: [6]
 
+rehearsal:
+  crash_at_step: 4                 # Arm 3 is hard-killed after this checkpoint, then must resume
+
+smoke:
+  max_steps: 4
+  keep_checkpoints: [4]
+
 grpo:
   max_steps: 6
   num_generations: 4

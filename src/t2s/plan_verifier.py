@@ -16,6 +16,7 @@ from .data import as_join_graph, as_schema
 PLAN_RE = re.compile(r"<plan>\s*(.*?)\s*</plan>", re.DOTALL | re.IGNORECASE)
 SQL_RE = re.compile(r"```sql\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 PLAN_KEYS = ["tables", "joins", "grain", "filters"]
+DEFAULT_WEIGHTS = {"format": 0.05, "plan_each": 0.05, "exec_match": 1.0, "exec_runs": 0.05}   # = configs/base.yaml
 
 
 def extract_plan_and_sql(text: str) -> tuple[dict | None, str | None]:
@@ -110,7 +111,7 @@ def canonical_grain(sql: str, schema: dict | None = None) -> str:
     return ", ".join(dict.fromkeys(aggs)) or "ROW"
 
 
-def score_plan(text: str, ddl_schema, join_graph) -> tuple[float, float, dict]:
+def score_plan(text: str, ddl_schema, join_graph, weights: dict | None = None) -> tuple[float, float, dict]:
     """Returns (r_format, r_plan, details). ddl_schema may be a dict or a JSON string."""
     plan, sql = extract_plan_and_sql(text)
     if plan is None:
@@ -130,6 +131,7 @@ def score_plan(text: str, ddl_schema, join_graph) -> tuple[float, float, dict]:
     grain_ok = (grain == "ROW") if f["aggs"] == {"ROW"} else all(a in grain for a in f["aggs"])
     faithful_ok = plan_tables == f["tables"] and grain_ok
 
-    r_plan = 0.05 * (schema_ok + joins_ok + faithful_ok)
-    return 0.05, r_plan, {"format_ok": True, "schema_ok": schema_ok, "joins_ok": joins_ok,
+    w = weights or DEFAULT_WEIGHTS
+    r_plan = w["plan_each"] * (schema_ok + joins_ok + faithful_ok)
+    return w["format"], r_plan, {"format_ok": True, "schema_ok": schema_ok, "joins_ok": joins_ok,
                           "faithful_ok": faithful_ok, "sql_valid": f["valid"]}

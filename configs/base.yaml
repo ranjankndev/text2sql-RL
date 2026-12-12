@@ -64,6 +64,18 @@ lora:                            # all language-model linear layers (never the v
   # (the other 3 in 4); gate/up/down: MLP of every layer. Names a model lacks are ignored (e.g. Qwen3-4B).
   target_modules: [q_proj, k_proj, v_proj, o_proj, in_proj_qkv, in_proj_z, out_proj, gate_proj, up_proj, down_proj]
 
+reward_weights:                  # the proposal's locked reward scale (R_format + R_plan + R_exec)
+  format: 0.05                   # valid 4-line <plan> + one sql block, no <think>
+  plan_each: 0.05                # x3: schema grounding, join validity, plan-to-SQL faithfulness (max 0.15)
+  exec_match: 1.0                # result equals gold
+  exec_runs: 0.05                # executes but wrong (partial-credit cap with format + plan: 0.25)
+
+ops:                             # operating the GPU machine (scripts/pipeline.sh)
+  health_minutes: 10             # health report appended to logs/health_<time>.log during the rl stage
+  backup_minutes: 15             # pipeline.sh backup: upload changed run files this often
+  guard_warn_minutes: 30         # pipeline.sh guard: warn this long before stopping the instance
+  gpu_check: {need_gb_gpu: 40, need_gb_disk: 60, need_cuda: "13.0"}   # gpu_check.sh defaults (env vars override)
+
 sql:                             # SQLite sandbox used by rewards and evaluation
   timeout_s: 2.0
   max_rows: 10000

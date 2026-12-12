@@ -25,6 +25,6 @@ def predict(cfg: dict, target: dict, rows: list[dict], backend, r_ves: dict | No
     tok = AutoTokenizer.from_pretrained(target["model"])
     prompts = [render_prompt(r, tok, cfg, target["one_shot"]) for r in rows]
     outs = generate(prompts, target["model"], target["adapter"], cfg["eval"], cfg["model"]["dtype"], cfg["seed"])
-    return [{**score_item(row, c["text"], backend, r_ves), "split": row.get("_split"), "sample": k,
+    return [{**score_item(row, c["text"], backend, r_ves, cfg.get("reward_weights")), "split": row.get("_split"), "sample": k,
              "truncated": c["truncated"], "completion": c["text"]}
             for row, cands in zip(rows, outs) for k, c in enumerate(cands)]

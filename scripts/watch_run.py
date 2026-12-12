@@ -15,67 +15,50 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from t2s.checkpoints import checkpoints, is_complete, step_of  # noqa: E402
-
-STEP_SECONDS_LIMIT = 75
-
+from t2s.config import load_config  # noqa: E402
 
 def mean(xs):
     return sum(xs) / len(xs) if xs else None
 
 
-def series(history, key):
-    return [(h["step"], h[key]) for h in history if key in h and isinstance(h[key], (int, float))]
-
-
-def trend(vals, k=3):
-    """Mean of the first k and last k logged values."""
-    if len(vals) < 2:
-        return None, None
-    return mean([v for _, v in vals[:k]]), mean([v for _, v in vals[-k:]])
-
-
-def judge(arm: str, history: list, max_steps: int) -> list[tuple[str, str, str, str]]:
-    """Rows: (metric, start -> now, healthy band, verdict)."""
-    rows, step = [], history[-1]["step"] if history else 0
-
-    def row(key, label, band, rule):
-        s = series(history, key)
-        if not s:
-            return
-        first, last = trend(s)
-        now = s[-1][1]
-        shown = f"{first:.3f} -> {last:.3f}" if first is not None else f"{now:.3f}"
-        rows.append((label, shown, band, rule(first, last, now)))
-
-    rising = lambda a, b: a is not None and b > a + 0.005  # noqa: E731
-    falling = lambda a, b: a is not None and b < a - 0.005  # noqa: E731
-    row("reward", "reward", "rising", lambda a, b, n: "OK rising" if rising(a, b) else
-        ("WARN flat (note it, do not change settings)" if step >= 75 else "early, wait"))
-    row("r_exec", "r_exec (execution)", "rising", lambda a, b, n: "OK rising" if rising(a, b) else
-        ("WARN falling" if falling(a, b) else ("WARN flat (note it, do not change settings)" if step >= 75 else "early, wait")))
-    row("r_format", "r_format", "0.046-0.050", lambda a, b, n: "OK" if n >= 0.046 else
-        ("WARN slipping" if n >= 0.042 else "FAIL format breaking: read 5 completions"))
-    if "arm3" in arm:
-        row("r_plan", "r_plan (paid)", "rising", lambda a, b, n: "OK rising" if rising(a, b) else "WARN not rising")
-    else:
-        row("r_plan", "r_plan (shadow, unpaid)", "watch", lambda a, b, n:
-            "finding: plan drift (H2)" if falling(a, b) else "stable")
-    row("kl", "kl", "< 0.15", lambda a, b, n: "OK" if n < 0.10 else ("WARN approaching limit" if n < 0.15 else
-        "FAIL above limit (KL guard stops at 2 in a row)"))
-    row("completions/clipped_ratio", "answers cut at 512 tokens", "< 0.05", lambda a, b, n: "OK" if n < 0.05 else
-        ("WARN" if n <= 0.10 else "FAIL inspect long answers"))
-    # Standard GRPO collapse / reward-hacking signals: entropy falling fast, answers growing without need.
-    row("entropy", "entropy (exploration)", "> 50% of start", lambda a, b, n: "early, wait" if a is None else
-        ("OK" if b >= 0.5 * a else ("WARN falling fast (collapse risk)" if b >= 0.3 * a else "FAIL collapsed: model stopped exploring")))
-    row("completions/mean_length", "mean answer length (tokens)", "< 1.5x start, < 400", lambda a, b, n:
-        "early, wait" if a is None else ("FAIL near the 512 limit" if n >= 450 else
-        ("WARN growing (length hacking?)" if b > 1.5 * a or n >= 400 else "OK")))
-    row("exec_zero_std_frac", "groups with no signal", "info", lambda a, b, n: f"{n:.0%} of groups all-equal")
+def judge(arm: str, history: list, cfg: dict) -> list[tuple[str, str, str, str]]:
+    """Rows (metric, start -> now, band, verdict). Bands come from the run's own config: monitor.* and guard.max_kl."""
+    b, max_kl, step = cfg["monitor"], cfg["guard"]["max_kl"], history[-1]["step"] if history else 0
+    up = lambda a, z: z > a + 0.005  # noqa: E731
+    down = lambda a, z: z < a - 0.005  # noqa: E731
+    flat = "WARN flat (note it, do not change settings)" if step >= 75 else "early, wait"
+    # (log key, label, band text, verdict(first, last, now)) -- first/last = mean of the first/last 3 logged values
+    rules = [
+        ("reward", "reward", "rising", lambda a, z, n: "OK rising" if up(a, z) else flat),
+        ("r_exec", "r_exec (execution)", "rising", lambda a, z, n: "OK rising" if up(a, z) else ("WARN falling" if down(a, z) else flat)),
+        ("r_format", "r_format", f">= {b['r_format_ok']}", lambda a, z, n: "OK" if n >= b["r_format_ok"] else
+         ("WARN slipping" if n >= b["r_format_fail"] else "FAIL format breaking: read 5 completions")),
+        ("r_plan", "r_plan (paid)" if "arm3" in arm else "r_plan (shadow, unpaid)", "rising" if "arm3" in arm else "watch",
+         (lambda a, z, n: "OK rising" if up(a, z) else "WARN not rising") if "arm3" in arm else
+         (lambda a, z, n: "finding: plan drift (H2)" if down(a, z) else "stable")),
+        ("kl", "kl", f"< {max_kl}", lambda a, z, n: "OK" if n < b["kl_warn"] else ("WARN approaching limit" if n < max_kl else
+         "FAIL above limit (KL guard stops at 2 in a row)")),
+        ("completions/clipped_ratio", "answers cut at the length limit", f"< {b['clipped_ok']}", lambda a, z, n: "OK" if n < b["clipped_ok"]
+         else ("WARN" if n <= b["clipped_fail"] else "FAIL inspect long answers")),
+        ("exec_zero_std_frac", "groups with no signal", "info", lambda a, z, n: f"{n:.0%} of groups all-equal"),
+        ("entropy", "entropy (exploration)", f"> {b['entropy_warn']:.0%} of start", lambda a, z, n: "OK" if z >= b["entropy_warn"] * a
+         else ("WARN falling fast (collapse risk)" if z >= b["entropy_fail"] * a else "FAIL collapsed: model stopped exploring")),
+        ("completions/mean_length", "mean answer length (tokens)", f"< {b['length_growth_warn']}x start, < {b['length_warn']}",
+         lambda a, z, n: "FAIL near the length limit" if n >= b["length_fail"] else
+         ("WARN growing (length hacking?)" if z > b["length_growth_warn"] * a or n >= b["length_warn"] else "OK")),
+    ]
+    rows = []
+    for key, label, band, verdict in rules:
+        vals = [h[key] for h in history if isinstance(h.get(key), (int, float))]
+        if not vals:
+            continue
+        a, z = mean(vals[:3]), mean(vals[-3:])
+        rows.append((label, f"{a:.3f} -> {z:.3f}", band, verdict(a, z, vals[-1]) if len(vals) >= 2 else "early, wait"))
     return rows
 
 
-def report_arm(run_dir: Path, arm_dir: Path, max_steps: int) -> list[str]:
-    lines, flags = [], []
+def report_arm(arm_dir: Path, cfg: dict) -> list[str]:
+    lines, flags, max_steps = [], [], cfg["grpo"]["max_steps"]
     done = [c for c in checkpoints(arm_dir) if is_complete(c)]
     finished = (arm_dir / "final").exists()
     if not done:
@@ -96,13 +79,14 @@ def report_arm(run_dir: Path, arm_dir: Path, max_steps: int) -> list[str]:
     eta = f", about {(max_steps - step) * secs / 3600:.1f} h left" if secs and not finished and not stopped else ""
     speed = f", {secs:.0f} s/step" if secs else ""
     lines.append(f"{arm_dir.name}: {status}{speed}{eta}; last checkpoint {age:.0f} min ago")
-    if secs and secs > STEP_SECONDS_LIMIT:
-        flags.append(f"step time {secs:.0f} s > {STEP_SECONDS_LIMIT} s")
+    limit = cfg["monitor"]["step_seconds_limit"]
+    if secs and secs > limit:
+        flags.append(f"step time {secs:.0f} s > {limit} s")
     if not finished and not stopped and secs and age * 60 > 3 * secs * 10 + 600:
         flags.append("no new checkpoint for much longer than expected: possibly stalled or crashed (pipeline.sh status)")
     if (arm_dir / "KL_STOPPED").exists():
         flags.append((arm_dir / "KL_STOPPED").read_text().strip() + " -> choose a clean checkpoint to resume")
-    rows = judge(arm_dir.name, history, max_steps)
+    rows = judge(arm_dir.name, history, cfg)
     w = max((len(r[0]) for r in rows), default=10)
     for name, shown, band, verdict in rows:
         lines.append(f"   {name:<{w}}  {shown:>17}   band {band:<11}  {verdict}")
@@ -128,7 +112,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", default="")
     ap.add_argument("--sample", action="store_true")
-    ap.add_argument("--max_steps", type=int, default=0, help="default: read from the run's resolved_config.json")
     a = ap.parse_args()
     run = a.run or Path("runs/CURRENT_" + ("sample" if a.sample else "real")).read_text().strip()
     run_dir = Path("runs") / run
@@ -141,8 +124,11 @@ def main():
     for arm in arms:
         try:
             cfg = json.loads((arm / "resolved_config.json").read_text())["config"]
+            defaults = load_config(Path(__file__).resolve().parents[1] / "configs" / "grpo_arm3.yaml")
+            for key in ("monitor", "guard"):          # runs recorded before a setting existed use today's defaults
+                cfg[key] = {**defaults[key], **cfg.get(key, {})}
             print()
-            print("\n".join(report_arm(run_dir, arm, a.max_steps or cfg["grpo"]["max_steps"])))
+            print("\n".join(report_arm(arm, cfg)))
         except (OSError, ValueError, KeyError) as e:   # a checkpoint being written right now: report, do not crash
             print(f"\n{arm.name}: could not read yet ({type(e).__name__}); try again in a minute")
     h = heldout(run_dir)

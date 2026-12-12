@@ -1,40 +1,46 @@
 #!/usr/bin/env bash
-# The whole run, in stages that stop at the runbook's human gates. Every stage is safe to re-run after any crash or
-# lost SSH connection: finished steps are skipped, GRPO resumes from its last complete checkpoint.
-# Every output of a run goes to its own timestamped folder, so nothing is ever overwritten:
+# The one entry point on the GPU machine. Stages stop at the runbook's human gates; every stage is safe to re-run after
+# any crash or lost SSH connection (finished steps are skipped, GRPO resumes from its last complete checkpoint).
+# Every number comes from configs/ (read with `cfg` below); arms are the configs/grpo_arm*.yaml files.
+#
+# Runs go to timestamped folders, never overwritten:
 #   runs/run_<YYYYmmdd_HHMMSS>/              full run      (current one remembered in runs/CURRENT_real)
 #   runs/sample_<YYYYmmdd_HHMMSS>_<model>/   rehearsal     (current one remembered in runs/CURRENT_sample)
-#     checkpoints/ results/ data/ logs/<step>_<YYYYmmdd_HHMMSS>.log logs/<step>.status MODEL_LOCK.txt
-# Run inside tmux, from /workspace/script. On a freshly rented machine, first: bash scripts/gpu_check.sh
+#     checkpoints/ results/ data/ logs/<step>_<time>.log (+ .gpu.csv) logs/<step>.status MODEL_LOCK.txt
 #
-#   bash scripts/pipeline.sh setup       install libraries (pinned by requirements.lock.txt if present) + check them
-#   bash scripts/pipeline.sh preflight   GPU check, libraries, data checksums, tests, every length/batch setting
-#   bash scripts/pipeline.sh dry         END-TO-END REHEARSAL on sample records, incl. a forced crash + resume.
-#                                         Prints the summary table. Do this before any full stage.
-#   bash scripts/pipeline.sh base        Arm 0 eval, SFT (Arm 1), Arm 1 eval          -> stop at Gate 2
-#   bash scripts/pipeline.sh filter      difficulty filter + 25-step smoke test        -> stop at Gate 3
-#   bash scripts/pipeline.sh rl          Arm 2, its held-out eval, Arm 3, its eval      -> Gate 4
-#   bash scripts/pipeline.sh eval        all six RL checkpoints + Arm 3 vs Arm 2       -> Gate 5
-#   bash scripts/pipeline.sh vote        optional: maj@k / pass@k (8 samples) for Arm 1, Arm 2, Arm 3 at step 150
+# From /workspace/script, inside tmux (fresh machine first: bash scripts/gpu_check.sh):
+#   bash scripts/pipeline.sh setup       install what is missing, check libraries, freeze versions, pre-download models
+#   bash scripts/pipeline.sh preflight   machine, libraries, dataset checksums, tests, every length/batch setting
+#   bash scripts/pipeline.sh dry         END-TO-END REHEARSAL on sample records, incl. a forced crash + resume
+#   bash scripts/pipeline.sh base        Arm 0 eval, SFT (Arm 1), Arm 1 eval                    -> Gate 2
+#   bash scripts/pipeline.sh filter      difficulty filter + smoke test (step time, memory, GPU)  -> Gate 3
+#   bash scripts/pipeline.sh rl          each RL arm, then its held-out eval; health log         -> Gate 4
+#   bash scripts/pipeline.sh eval        every kept checkpoint + Arm 3 vs Arm 2 + integrity      -> Gate 5
+#   bash scripts/pipeline.sh vote        optional: maj@k / pass@k at the last step
 #   bash scripts/pipeline.sh watch       health report: progress, ETA, metrics vs healthy bands (any time)
-#   bash scripts/pipeline.sh status      what has finished, latest checkpoints, disk, GPU
+#   bash scripts/pipeline.sh status      what has finished, checkpoints, disk, GPU
+#   bash scripts/pipeline.sh guard <hours> [instance_id]   STOP (not destroy) the instance after <hours>; own tmux window
+#   bash scripts/pipeline.sh backup <hf-user>/<repo>       upload changed run files every ops.backup_minutes; own window
 #
-# Environment (optional):
-#   NEW_RUN=1               start a new timestamped run instead of continuing the current one
-#   RUN=run_20261212_213000 continue that specific run
-#   MODEL=Qwen/Qwen3-4B     use another base model (applied to every step; a run is locked to one model)
-#   SETS="a.b=1 c.d=x"      extra config overrides for every step, e.g. SETS="grpo.report_to=none"
-#   HUB_REPO=user/repo      checked by preflight; used by scripts/backup.sh for off-machine backups
+# Environment (optional): NEW_RUN=1 new run · RUN=<run_id> continue that run · MODEL=<hf id> another base model
+#   SETS="a.b=1 c.d=x" overrides for every step · HUB_REPO / HF_TOKEN backups · VAST_API_KEY guard
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Model downloads live on the big /workspace disk and are shared by every stage (and by vLLM).
-export HF_HOME=${HF_HOME:-$(cd .. && pwd)/.hf_cache}
+export HF_HOME=${HF_HOME:-$(cd .. && pwd)/.hf_cache}   # model cache on the big /workspace disk, shared by all stages
 
 STAGE=${1:-}
-SETV=()                                   # overrides as key=value, applied to every step
+SETV=()                                               # overrides as key=value, applied to every step
 [ -n "${MODEL:-}" ] && SETV+=("model.base=$MODEL")
 for s in ${SETS:-}; do SETV+=("$s"); done
+DRY=configs/overlays/dry_run.yaml
 say() { printf '\n==== %s ====\n' "$*"; }
+
+cfg() {  # cfg <config> <expression on c> [overlay]: one value from the configs, the single source of every number
+  python -c 'import sys; sys.path.insert(0, "src"); from t2s.config import load_config
+f, e, o = sys.argv[1], sys.argv[2], [x for x in sys.argv[3:4] if x]
+v = eval(e, {"c": load_config(f, o, sys.argv[4:])})
+print(" ".join(map(str, v)) if isinstance(v, (list, tuple)) else v)' "$1" "$2" "${3:-}" "${SETV[@]}"
+}
 
 # ---- which run folder: continue the current one, or start a new timestamped one
 kind=real; [ "$STAGE" = dry ] && kind=sample
@@ -42,132 +48,160 @@ pointer=runs/CURRENT_$kind
 if [ -n "${RUN:-}" ]; then RUN_ID=$RUN
 elif [ "${NEW_RUN:-0}" = 1 ] || [ ! -f "$pointer" ]; then
   RUN_ID="run_$(date +%Y%m%d_%H%M%S)"
-  if [ "$kind" = sample ]; then
-    m=$(python -c "import sys; sys.path.insert(0,'src'); from t2s.config import load_config; print(load_config('configs/eval.yaml', ['configs/overlays/dry_run.yaml'], sys.argv[1:])['model']['base'].split('/')[-1])" "${SETV[@]}")
-    RUN_ID="sample_$(date +%Y%m%d_%H%M%S)_$m"
-  fi
+  [ "$kind" = sample ] && RUN_ID="sample_$(date +%Y%m%d_%H%M%S)_$(cfg configs/eval.yaml 'c["model"]["base"].split("/")[-1]' $DRY)"
 else RUN_ID=$(cat "$pointer"); fi
 case "$STAGE" in
-  preflight|_preflight|setup|_setup|status|watch|"") ;;
-  *) mkdir -p "runs/$RUN_ID"; echo "$RUN_ID" > "$pointer"
+  ""|preflight|_preflight|setup|_setup|status|watch|guard|backup) ;;
+  *) mkdir -p "runs/$RUN_ID"; echo "$RUN_ID" > "$pointer"; echo "Run: runs/$RUN_ID"
      [ -f requirements.lock.txt ] && cp -n requirements.lock.txt "runs/$RUN_ID/" ;;   # each run records its versions
 esac
 SETV+=("run_id=$RUN_ID")
 ARGS=(); for s in "${SETV[@]}"; do ARGS+=(--set "$s"); done
-export LOG_DIR="runs/$RUN_ID/logs"
-case "$STAGE" in preflight|_preflight|setup|_setup) export LOG_DIR="runs/_preflight/logs";; esac
-run() { local name=$1; shift; bash scripts/run_stage.sh "$name" "$@"; }
-case "$STAGE" in ""|status|watch|preflight|_preflight|setup|_setup) ;; *) echo "Run: runs/$RUN_ID" ;; esac
+LOG_DIR="runs/$RUN_ID/logs"
+case "$STAGE" in preflight|_preflight|setup|_setup) LOG_DIR="runs/_preflight/logs";; esac
+
+run() {  # run <step> <command...>: timestamped log per attempt, GPU usage record, status file (START / DONE / FAILED)
+  local name=$1; shift
+  mkdir -p "$LOG_DIR"
+  local stamp; stamp=$(date +%Y%m%d_%H%M%S)
+  local log="$LOG_DIR/${name}_${stamp}.log" n=1
+  while [ -e "$log" ]; do log="$LOG_DIR/${name}_${stamp}_$n.log"; n=$((n + 1)); done   # never overwrite an attempt
+  local gpu="${log%.log}.gpu.csv" mon="" start code
+  echo "$(date -u +%FT%TZ) START log=$(basename "$log") $*" >> "$LOG_DIR/$name.status"
+  echo "===== $(date -u +%FT%TZ) $* =====" > "$log"
+  if command -v nvidia-smi > /dev/null 2>&1; then
+    nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits -l 5 > "$gpu" 2>/dev/null &
+    mon=$!
+  fi
+  start=$(date +%s)
+  set +e; "$@" 2>&1 | tee -a "$log"; code=${PIPESTATUS[0]}; set -e
+  [ -n "$mon" ] && kill "$mon" 2> /dev/null
+  if [ -s "$gpu" ]; then
+    awk -F', ' -v secs=$(( $(date +%s) - start )) '{ n++; u += $2; if ($2 >= 50) b++; if ($3 > p) p = $3; t = $4 }
+      END { if (n) printf "[gpu] %d min: average utilization %.0f%%, busy (>=50%%) %.0f%% of the time, peak memory %.1f / %.1f GB (%.0f%%)\n",
+            secs / 60, u / n, 100 * b / n, p / 1024, t / 1024, 100 * p / t }' "$gpu" | tee -a "$log"
+  fi
+  echo "$(date -u +%FT%TZ) $([ "$code" -eq 0 ] && echo DONE || echo FAILED) exit=$code log=$(basename "$log")" >> "$LOG_DIR/$name.status"
+  return "$code"
+}
+
+arms() { for f in configs/grpo_arm*.yaml; do basename "$f" .yaml | sed 's/^grpo_//'; done; }   # arm2 arm3
+train() { run "$1" python scripts/train_grpo.py -c "configs/grpo_$1.yaml" "${@:2}"; }
+evaluate() { run "eval_$1" python scripts/evaluate.py -c configs/eval.yaml --target "$1" "${@:2}"; }
+report() { python scripts/compare_arms.py -c configs/eval.yaml "$@"; }
 
 preflight() {
   local fail=0
-  say "Machine (scripts/gpu_check.sh)"; bash scripts/gpu_check.sh || fail=1
-  say "Libraries (scripts/check_env.py)"; python scripts/check_env.py "${ARGS[@]}" || fail=1
-  if [ -n "${HUB_REPO:-}" ] && [ -z "${HF_TOKEN:-}" ]; then echo "FAIL: HUB_REPO set but HF_TOKEN missing (backups would fail)"; fail=1; fi
+  say "Machine (gpu_check.sh)"; bash scripts/gpu_check.sh || fail=1
+  if [ -n "${HUB_REPO:-}" ] && [ -z "${HF_TOKEN:-}" ]; then echo "FAIL: HUB_REPO set but HF_TOKEN missing"; fail=1; fi
   say "Dataset checksums"; (cd ../dataset/combined && python check_dataset.py) || fail=1
   say "Tests (Gates 0 and 1, crash/resume, metrics)"; python -m pytest -q || fail=1
-  say "Lengths and settings"; python scripts/check_model.py --no_model "${ARGS[@]}" || fail=1
+  say "Libraries, lengths, settings (check.py)"; python scripts/check.py "${ARGS[@]}" || fail=1
   [ "$fail" -eq 0 ] && say "PREFLIGHT PASSED" || { say "PREFLIGHT FAILED (see above)"; exit 1; }
 }
 
 setup() {   # install what is missing, prove the libraries work, pre-download the models; freeze working versions
   local c=(); [ -f requirements.lock.txt ] && c=(-c requirements.lock.txt) && echo "Using pinned versions from requirements.lock.txt"
   if python -c "import vllm, torch" 2>/dev/null; then
-    echo "vLLM $(python -c 'import vllm; print(vllm.__version__)') and torch already installed (vLLM image): keeping them"
+    echo "vLLM and torch already installed (vLLM image): keeping them"
     grep -vE "^(vllm|torch)\b" requirements.txt > /tmp/req_light.txt
     pip install -q -r /tmp/req_light.txt "${c[@]}"
   else
     pip install -q -r requirements.txt "${c[@]}"
   fi
-  python scripts/check_env.py "${ARGS[@]}" || { say "SETUP FAILED: fix the library above (often: another version in requirements.txt)"; exit 1; }
+  python scripts/check.py --env "${ARGS[@]}" || { say "SETUP FAILED: fix the library above"; exit 1; }
   if [ ! -f requirements.lock.txt ]; then
     pip freeze | grep -iE "^(trl|vllm|transformers|peft|torch|accelerate|datasets|sqlglot|pyyaml|wandb|huggingface.hub)==" > requirements.lock.txt
     echo "Froze the working versions to requirements.lock.txt (commit it: later machines install exactly these)"
   fi
-  say "Pre-downloading models to $HF_HOME (a network problem shows up now, not in the middle of a stage)"
-  local models; models=$(python -c "import sys; sys.path.insert(0,'src'); from t2s.config import load_config as L
-print(L('configs/sft.yaml', [], sys.argv[1:])['model']['base']); print(L('configs/sft.yaml', ['configs/overlays/dry_run.yaml'], [a for a in sys.argv[1:] if not a.startswith('model.')])['model']['base'])" "${SETV[@]}")
-  for m in $(echo "$models" | sort -u); do
-    for try in 1 2 3; do hf download "$m" --quiet > /dev/null && { echo "  $m: cached"; break; }; echo "  $m: attempt $try failed, retrying"; sleep 10; done
+  say "Pre-downloading models to $HF_HOME"
+  for m in $( (cfg configs/sft.yaml 'c["model"]["base"]'; SETV=(); cfg configs/sft.yaml 'c["model"]["base"]' $DRY) | sort -u); do
+    for try in 1 2 3; do hf download "$m" --quiet > /dev/null && { echo "  $m: cached"; break; }; echo "  $m: attempt $try failed"; sleep 10; done
   done
   say "SETUP OK (next: bash scripts/pipeline.sh preflight)"
 }
 
-report() {  # summary table of everything scored so far, Arm 3 vs Arm 2 when both exist, and the integrity check
-  python scripts/compare_arms.py -c configs/eval.yaml "$@"
-}
-
-case "${1:-}" in
+case "$STAGE" in
   _preflight) preflight ;;
   preflight) run preflight bash scripts/pipeline.sh _preflight ;;
   _setup) setup ;;
   setup) run setup bash scripts/pipeline.sh _setup ;;
 
   dry)
-    D=(-o configs/overlays/dry_run.yaml "${ARGS[@]}")
-    run arm0   python scripts/evaluate.py    -c configs/eval.yaml --target arm0 "${D[@]}"
-    run sft    python scripts/train_sft.py   -c configs/sft.yaml "${D[@]}"
-    run arm1   python scripts/evaluate.py    -c configs/eval.yaml --target arm1 "${D[@]}"
+    D=(-o $DRY "${ARGS[@]}")
+    last=$(cfg configs/grpo_common.yaml 'max(c["guard"]["keep_checkpoints"])' $DRY)
+    crash=$(cfg configs/grpo_common.yaml 'c["rehearsal"]["crash_at_step"]' $DRY)
+    evaluate arm0 "${D[@]}"
+    run sft python scripts/train_sft.py -c configs/sft.yaml "${D[@]}"
+    evaluate arm1 "${D[@]}"
     run filter python scripts/filter_pool.py -c configs/filter.yaml "${D[@]}"
-    run arm2   python scripts/train_grpo.py  -c configs/grpo_arm2.yaml "${D[@]}"
-    say "Arm 3 with a forced crash after the step-4 checkpoint (exit 17 expected), then resume"
-    run arm3_crash python scripts/train_grpo.py -c configs/grpo_arm3.yaml "${D[@]}" --set guard.debug_crash_at_step=4 || true
-    run arm3   python scripts/train_grpo.py  -c configs/grpo_arm3.yaml "${D[@]}"
-    run eval_arm2_s6 python scripts/evaluate.py -c configs/eval.yaml --target arm2_s6 "${D[@]}"
-    run eval_arm3_s6 python scripts/evaluate.py -c configs/eval.yaml --target arm3_s6 "${D[@]}"
-    for t in arm1 arm2_s6 arm3_s6; do run "vote_$t" python scripts/vote_eval.py -c configs/eval.yaml --target "$t" "${D[@]}"; done
+    for arm in $(arms); do
+      if [ "$arm" = "$(arms | tail -1)" ]; then
+        say "$arm with a forced crash after the step-$crash checkpoint (exit 17 expected), then resume"
+        train "$arm" "${D[@]}" --set "guard.debug_crash_at_step=$crash" || true
+      fi
+      train "$arm" "${D[@]}"
+      evaluate "${arm}_s$last" "${D[@]}"
+    done
+    for t in $(cfg configs/eval.yaml 'c["vote"]["arms"]' $DRY); do
+      [ "$t" != arm1 ] && t="${t}_s$last"
+      run "vote_$t" python scripts/evaluate.py -c configs/eval.yaml --target "$t" --vote "${D[@]}"
+    done
     say "Resume test"
-    if grep -qs "resuming from checkpoint-4" "$LOG_DIR"/arm3_2*.log; then echo "PASS: Arm 3 resumed from checkpoint-4 after the crash"
-    else echo "CHECK: no 'resuming from checkpoint-4' line in $LOG_DIR/arm3_*.log"; fi
-    say "Rehearsal summary (sample records, tiny model: the numbers mean nothing, the files and columns do)"
-    report "${D[@]}" --steps 6
-    say "REHEARSAL COMPLETE (runs/$RUN_ID). Check the table above, pull it to the laptop (pull_results.ps1 -Sample), then: base" ;;
+    grep -qs "resuming from checkpoint-$crash" "$LOG_DIR"/"$(arms | tail -1)"_2*.log \
+      && echo "PASS: resumed from checkpoint-$crash after the crash" || echo "CHECK: no 'resuming from checkpoint-$crash' line in the logs"
+    say "Rehearsal summary (sample records, small model: the numbers mean nothing, the files and columns do)"
+    report "${D[@]}"
+    say "REHEARSAL COMPLETE (runs/$RUN_ID). Check the table, pull it (pull_results.ps1 -Sample), then: base" ;;
 
   base)
-    run arm0 python scripts/evaluate.py  -c configs/eval.yaml --target arm0 "${ARGS[@]}"
-    run sft  python scripts/train_sft.py -c configs/sft.yaml "${ARGS[@]}"
-    run arm1 python scripts/evaluate.py  -c configs/eval.yaml --target arm1 "${ARGS[@]}"
+    evaluate arm0 "${ARGS[@]}"
+    run sft python scripts/train_sft.py -c configs/sft.yaml "${ARGS[@]}"
+    evaluate arm1 "${ARGS[@]}"
     report "${ARGS[@]}"
-    say "STOP: Gate 2 (runbook Phase 5). Read 10 Arm 1 outputs in runs/$RUN_ID/results/arm1/*/predictions.jsonl, then: filter" ;;
+    say "STOP: Gate 2. Read 10 Arm 1 outputs in runs/$RUN_ID/results/arm1/*/predictions.jsonl, then: filter" ;;
 
   filter)
     run filter python scripts/filter_pool.py -c configs/filter.yaml "${ARGS[@]}"
-    cat "runs/$RUN_ID/results/filter/summary.json"
+    cat "runs/$RUN_ID/results/filter/summary.json"; echo
     smoke="smoke_$(date +%Y%m%d_%H%M%S)"      # fresh each time: after tuning a setting, re-run this stage to measure it
-    run smoke python scripts/train_grpo.py -c configs/grpo_arm3.yaml "${ARGS[@]}" \
-      --set run_name="$smoke" --set grpo.max_steps=25 --set grpo.report_to=none --set "guard.keep_checkpoints=[20]"
+    run smoke python scripts/train_grpo.py -c "configs/grpo_$(arms | tail -1).yaml" "${ARGS[@]}" --set run_name="$smoke" \
+      --set "grpo.max_steps=$(cfg configs/grpo_common.yaml 'c["smoke"]["max_steps"]')" --set grpo.report_to=none \
+      --set "guard.keep_checkpoints=[$(cfg configs/grpo_common.yaml 'c["smoke"]["keep_checkpoints"]' | tr ' ' ,)]"
     grep -h "train_runtime\|\[gpu\]" "$(ls -t "$LOG_DIR"/smoke_*.log | head -1)" || true
-    say "STOP: Gate 3 (runbook Phase 6). In-window count >= 150? Step time <= 75 s? GPU line above: see the tuning table. Then: rl" ;;
+    say "STOP: Gate 3. In-window count >= 150? Step time within monitor.step_seconds_limit? GPU line: tuning table. Then: rl" ;;
 
-  arm2) run arm2 python scripts/train_grpo.py -c configs/grpo_arm2.yaml "${ARGS[@]}" ;;
-  arm3) run arm3 python scripts/train_grpo.py -c configs/grpo_arm3.yaml "${ARGS[@]}" ;;
-  rl)   # each arm is scored right after it finishes, so Arm 2's held-out results exist before Arm 3 starts
-    # Health report appended to logs/health_<time>.log every HEALTH_MINUTES (default 10) while this stage runs.
+  rl)   # each arm is scored right after it trains, so the first arm's held-out results exist before the next starts
     health="$LOG_DIR/health_$(date +%Y%m%d_%H%M%S).log"; mkdir -p "$LOG_DIR"
-    ( while true; do sleep "${HEALTH_SECONDS:-$(( ${HEALTH_MINUTES:-10} * 60 ))}"; python scripts/watch_run.py --run "$RUN_ID" >> "$health" 2>&1 || true
+    every=$(( $(cfg configs/base.yaml 'c["ops"]["health_minutes"]') * 60 ))
+    ( while true; do sleep "${HEALTH_SECONDS:-$every}"; python scripts/watch_run.py --run "$RUN_ID" >> "$health" 2>&1 || true
         echo "----" >> "$health"; done ) &
     hpid=$!; trap 'kill $hpid 2>/dev/null' EXIT
-    echo "Health report every ${HEALTH_MINUTES:-10} min -> $health   (follow it: tail -f $health)"
-    for arm in arm2 arm3; do
-      cfg=configs/grpo_$([ $arm = arm2 ] && echo arm2 || echo arm3).yaml
-      run "$arm" python scripts/train_grpo.py -c "$cfg" "${ARGS[@]}"
-      for s in 50 100 150; do run "eval_${arm}_s$s" python scripts/evaluate.py -c configs/eval.yaml --target "${arm}_s$s" "${ARGS[@]}"; done
+    echo "Health report every $(( every / 60 )) min -> $health   (follow it: tail -f $health)"
+    for arm in $(arms); do
+      train "$arm" "${ARGS[@]}"
+      for s in $(cfg configs/grpo_common.yaml 'c["guard"]["keep_checkpoints"]'); do evaluate "${arm}_s$s" "${ARGS[@]}"; done
       python scripts/watch_run.py --run "$RUN_ID" || true     # monitoring must never stop training
     done
     report "${ARGS[@]}"
     say "STOP: Gate 4. Pull results to the laptop now (pull_results.ps1), then: eval (re-checks, skips what is scored)" ;;
+  arm*) train "$STAGE" "${ARGS[@]}" ;;     # one arm alone, e.g. pipeline.sh arm2
 
   eval)
-    for t in arm2_s50 arm2_s100 arm2_s150 arm3_s50 arm3_s100 arm3_s150; do
-      run "eval_$t" python scripts/evaluate.py -c configs/eval.yaml --target "$t" "${ARGS[@]}"
+    for arm in $(arms); do
+      for s in $(cfg configs/grpo_common.yaml 'c["guard"]["keep_checkpoints"]'); do evaluate "${arm}_s$s" "${ARGS[@]}"; done
     done
     report "${ARGS[@]}"
     say "STOP: Gate 5. Pull results (must print SAFE TO DESTROY) before destroying the machine" ;;
 
   vote)
-    for t in arm1 arm2_s150 arm3_s150; do run "vote_$t" python scripts/vote_eval.py -c configs/eval.yaml --target "$t" "${ARGS[@]}"; done
+    last=$(cfg configs/grpo_common.yaml 'max(c["guard"]["keep_checkpoints"])')
+    for t in $(cfg configs/eval.yaml 'c["vote"]["arms"]'); do
+      [ "$t" != arm1 ] && t="${t}_s$last"
+      run "vote_$t" python scripts/evaluate.py -c configs/eval.yaml --target "$t" --vote "${ARGS[@]}"
+    done
     report "${ARGS[@]}"
-    say "Voting done: maj@k / pass@k table above; 'voting at step 150' line = does Arm 3's gain survive voting?" ;;
+    say "Voting done: maj@k / pass@k table above; 'voting at step $last' line = does the gain survive voting?" ;;
 
   watch) python scripts/watch_run.py --run "$RUN_ID" || true ;;
 
@@ -182,5 +216,33 @@ case "${1:-}" in
     say "Disk"; df -h . | tail -1
     say "GPU"; nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader || true ;;
 
-  *) sed -n '2,30p' "$0"; exit 1 ;;
+  guard)   # STOP (not destroy) this instance after <hours>: GPU billing ends, disk and runs are kept, training resumes
+    hours=${2:?usage: pipeline.sh guard <hours> [instance_id]}
+    id=${3:-${CONTAINER_ID:-}}; [ -z "$id" ] && [ -n "${VAST_CONTAINERLABEL:-}" ] && id=${VAST_CONTAINERLABEL#C.}
+    [ -n "$id" ] || { echo "No instance id: pass it as the third argument (vastai show instances)."; exit 1; }
+    [ -n "${VAST_API_KEY:-}" ] || { echo "Set VAST_API_KEY first (cloud.vast.ai -> Account -> API keys)."; exit 1; }
+    command -v vastai > /dev/null || pip install -q vastai
+    vastai set api-key "$VAST_API_KEY" > /dev/null
+    warn=$(( $(cfg configs/base.yaml 'c["ops"]["guard_warn_minutes"]') * 60 ))
+    deadline=$(( $(date +%s) + $(awk -v h="$hours" 'BEGIN { printf "%d", h * 3600 }') ))
+    mkdir -p runs; msg() { echo "$(date '+%F %T') $*" | tee -a runs/GUARD.txt; }
+    msg "spend guard armed: instance $id will be STOPPED at $(date -d @$deadline '+%F %T') ($hours h). Ctrl-C cancels."
+    warned=0
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      left=$(( deadline - $(date +%s) ))
+      [ "$warned" = 0 ] && [ "$left" -le "$warn" ] && { msg "WARNING: instance stops in $(( left / 60 )) min: pull results or restart the guard."; warned=1; }
+      sleep "${GUARD_POLL:-60}"
+    done
+    msg "deadline reached: stopping instance $id (disk and runs kept; training resumes from its last checkpoint)"
+    vastai stop instance "$id" ;;
+
+  backup)  # every ops.backup_minutes upload changed run files to a PRIVATE HF repo; restore: hf download <repo> --local-dir .
+    repo=${2:?usage: pipeline.sh backup <hf-user>/<repo>}
+    : "${HF_TOKEN:?set HF_TOKEN to a write token first}"
+    every=$(cfg configs/base.yaml 'c["ops"]["backup_minutes"]')
+    echo "Backing up runs/ to $repo (private) every $every min. Merged Arm 1 weights are skipped (rebuilt from the adapter)."
+    exec hf upload "$repo" . . --private --every "$every" --include "runs/*" --include "requirements.lock.txt" \
+      --exclude "*/merged/*" --exclude "*.tmp/*" --exclude "*.tmp" ;;
+
+  *) sed -n '2,29p' "$0"; exit 1 ;;
 esac

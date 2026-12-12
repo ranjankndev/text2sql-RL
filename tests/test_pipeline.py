@@ -30,6 +30,12 @@ def _db(tmp_path):
     return str(p)
 
 
+def test_reward_weights_single_source():
+    """The run always passes configs/base.yaml weights; library defaults (used by the locked gate tests) must match."""
+    from t2s.plan_verifier import DEFAULT_WEIGHTS
+    assert load_config(ROOT / "configs/base.yaml")["reward_weights"] == DEFAULT_WEIGHTS
+
+
 def test_configs_resolve():
     a2 = load_config(ROOT / "configs/grpo_arm2.yaml")
     a3 = load_config(ROOT / "configs/grpo_arm3.yaml")

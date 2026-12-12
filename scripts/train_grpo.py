@@ -94,7 +94,8 @@ def main():
 
     trainer = GRPOTrainer(
         model=load_model(init, cfg["model"]["dtype"]),
-        reward_funcs=make_reward_fn(SingleDBSQLiteBackend(**cfg["sql"]), cfg["reward"]["include_plan"], g["num_generations"]),
+        reward_funcs=make_reward_fn(SingleDBSQLiteBackend(**cfg["sql"]), cfg["reward"]["include_plan"],
+                                    g["num_generations"], cfg["reward_weights"]),
         args=GRPOConfig(output_dir=str(out), seed=cfg["seed"], run_name=cfg["run_name"], **g),
         train_dataset=ds,
         processing_class=tok,
@@ -104,7 +105,7 @@ def main():
     assert_no_vision_trainable(trainer.model)
     trainer.train(resume_from_checkpoint=str(ckpt) if ckpt else None)
     if guard.triggered is not None:
-        sys.exit(3)   # marks the step FAILED in run_stage.sh, so a pipeline stops here
+        sys.exit(3)   # marks the step FAILED, so pipeline.sh stops here
     tmp = fresh_tmp_dir(out / "final")
     trainer.save_model(str(tmp))
     finalize_dir(tmp, out / "final")

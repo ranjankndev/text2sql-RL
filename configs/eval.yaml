@@ -24,7 +24,9 @@ vote:
   n: 8
   temperature: 0.8
   ks: [1, 4, 8]
-  targets: [arm1, arm2_s150, arm3_s150]
+  arms: [arm1, arm2, arm3]         # RL arms are scored at their last evaluated step (max of guard.keep_checkpoints)
+
+compare: {base: arm2, treat: arm3}   # Arm 3 vs Arm 2 at every step in guard.keep_checkpoints
 
 # armX_sN means: model of armX plus the LoRA adapter saved at step N.
 targets:

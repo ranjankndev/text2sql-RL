@@ -21,8 +21,8 @@ hf download <you>/t2s-rl-data --repo-type dataset --local-dir dataset/combined
 
 ```bash
 bash scripts/gpu_check.sh            # 1. fresh machine, BEFORE installing: free GPU memory, CUDA driver, bf16, disk, RAM, net
-bash scripts/spend_guard.sh 20       #    (own tmux window) STOP the instance after 20 h: billing ends, disk and runs kept
-bash scripts/pipeline.sh setup       # 2. install what is missing + check_env.py + freeze versions + pre-download models
+bash scripts/pipeline.sh guard 20    #    (own tmux window) STOP the instance after 20 h: billing ends, disk and runs kept
+bash scripts/pipeline.sh setup       # 2. install what is missing + check.py --env + freeze versions + pre-download models
 bash scripts/pipeline.sh preflight   # 3. machine + libraries again, data checksums, tests, every length/batch setting
 bash scripts/pipeline.sh dry         # END-TO-END REHEARSAL on sample records, incl. a forced crash + resume
 bash scripts/pipeline.sh base        # Arm 0 eval, SFT (Arm 1), Arm 1 eval                 -> Gate 2
@@ -38,7 +38,7 @@ Options (environment): `NEW_RUN=1` start a new run · `RUN=<run_id>` continue a 
 `MODEL=Qwen/Qwen3-4B` another base model · `SETS="grpo.report_to=none"` extra overrides for every step.
 Rehearse with the real model on samples: `MODEL=Qwen/Qwen3.5-4B bash scripts/pipeline.sh dry`.
 
-**Off-machine backup** (second tmux window, `Ctrl-b c`): `HF_TOKEN=... bash scripts/backup.sh <hf-user>/t2s-rl-backup`
+**Off-machine backup** (another tmux window, `Ctrl-b c`): `HF_TOKEN=... bash scripts/pipeline.sh backup <hf-user>/t2s-rl-backup`
 uploads changed run files to a private Hugging Face repo every 15 min.
 
 **Bring results to the laptop** (PowerShell, in `script\`):
@@ -71,7 +71,7 @@ metric history (updated every 10 steps) and prints, per arm: step, seconds per s
 checkpoint (flags a stall), and reward, r_exec, r_format, r_plan, KL, clipped answers, no-signal groups, entropy
 (collapse) and mean answer length (length hacking), each with start -> now, its healthy band and OK/WARN/FAIL, plus one
 verdict. During the `rl` stage the same report is appended automatically to `logs/health_<time>.log` every 10 min
-(`HEALTH_MINUTES=5` to change; follow with `tail -f`), and TRL prints the raw metrics every 5 steps into the arm's log. Held-out EX@1 appears as soon as any target is
+(`ops.health_minutes` in configs/base.yaml; follow with `tail -f`), and TRL prints the raw metrics every 5 steps into the arm's log. Held-out EX@1 appears as soon as any target is
 scored: the `rl` stage scores Arm 2 (steps 50/100/150) before Arm 3 starts, so real held-out numbers exist at ~4 h.
 W&B shows the same training curves live every 5 steps. The report only reads files; it can never stop training.
 
@@ -90,6 +90,20 @@ line. The `filter` stage's 25-step smoke test prints it with `train_runtime` (÷
 | step time > 75 s after tuning | fallback: 6 prompts per step (48 completions) for both arms |
 
 Decide before Arm 2 starts; never change these between the arms.
+
+## Configuration: every number in one place
+
+| File | Holds |
+|---|---|
+| `configs/base.yaml` | model, paths, prompt, LoRA, SQLite sandbox, **reward weights**, **ops** (health/backup/guard intervals, gpu_check thresholds) |
+| `configs/sft.yaml` | SFT settings (passed to TRL `SFTConfig`) |
+| `configs/grpo_common.yaml` | GRPO settings (TRL `GRPOConfig`), resume, KL guard, kept checkpoints, **smoke test**, **health bands** |
+| `configs/grpo_arm2.yaml`, `grpo_arm3.yaml` | the arms: differ only in `reward.include_plan`; the pipeline runs every `grpo_arm*.yaml` |
+| `configs/eval.yaml` | evaluation, R-VES bins, voting (n, temperature, k, arms), comparison arms, targets |
+| `configs/filter.yaml` | difficulty filter |
+| `configs/overlays/dry_run.yaml` | rehearsal sizes, rehearsal crash step |
+
+Scripts read these; nothing is duplicated in code. Override any value for one run with `SETS="a.b=value"`.
 
 ## Runs: timestamped, never overwritten
 
@@ -129,10 +143,13 @@ Re-run the same `pipeline.sh` stage; it continues the current run.
 
 ```
 configs/   base (model, paths, prompt, LoRA, sandbox) · sft · grpo_common · grpo_arm2 · grpo_arm3 · eval · filter
-           overlays/dry_run.yaml (sample rehearsal) · overlays/cpu_smoke.yaml (laptop, no GPU)
+           overlays/dry_run.yaml (sample rehearsal)
 src/t2s/   config · data · sql_exec · plan_verifier · rewards · modeling · generation · metrics · evaluation · checkpoints
-scripts/   pipeline.sh · run_stage.sh · gpu_check.sh · check_env.py · spend_guard.sh · backup.sh · pull_results.ps1 (laptop)
-           train_sft · train_grpo · evaluate · filter_pool · compare_arms · check_model · audit_data
+scripts/   pipeline.sh  the one entry point on the GPU machine (stages, incl. guard and backup)
+           gpu_check.sh  fresh machine, before installing      pull_results.ps1  laptop: copy a run back, verify
+           check.py  libraries / lengths / model load           watch_run.py  health report
+           train_sft · train_grpo · evaluate (--vote) · filter_pool · compare_arms
+           audit_data.py  data maintenance: per-record audit after a dataset rebuild (not part of a run)
 tests/     test_gates (locked Gate 0/1) · test_pipeline · test_checkpoints (crash and resume)
 ```
 
@@ -157,7 +174,8 @@ Plan grammar: `grain:` = aggregates of the outermost SELECT with table names, DI
 
 ```bash
 pytest -v                                   # Gates 0 and 1 + crash/resume behaviour
-python scripts/check_model.py --no_model    # every length and batch setting against every row
+python scripts/check.py --lengths           # every length and batch setting against every row
+python scripts/check.py --model             # model loads, LoRA avoids the vision tower (~16 GB RAM)
 python scripts/audit_data.py                # per-record data audit
 ```
 

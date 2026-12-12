@@ -1,5 +1,4 @@
 """New evaluation metrics, checked on hand-computed cases: Soft-F1, R-VES, schema linking, maj@k / pass@k."""
-import importlib.util
 import json
 import sqlite3
 from pathlib import Path
@@ -71,21 +70,14 @@ def test_score_item_reports_all_new_fields(tmp_path):
     assert m["ex"] == 50.0 and "r_ves" in m and "soft_f1" in m and m["table_recall"] == 75.0
 
 
-def _vote_module():
-    spec = importlib.util.spec_from_file_location("vote_eval", ROOT / "scripts" / "vote_eval.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def test_majority_vote_and_pass_at_k():
-    v = _vote_module()
+    from t2s.metrics import summarize_votes, vote
     s = lambda i, h, ex: {"id": "q", "sample": i, "result_hash": h, "ex": ex}  # noqa: E731
     samples = [s(0, "B", False), s(1, "A", True), s(2, "A", True), s(3, "B", False), s(4, "A", True),
                s(5, None, False), s(6, "C", False), s(7, "A", True)]
-    assert v.vote(samples, 1) == (False, False)        # greedy-like: first sample wrong
-    assert v.vote(samples, 4) == (False, True)         # 2-2 tie between B and A -> earliest (B) wins; pass@4 true
-    assert v.vote(samples, 8) == (True, True)          # A has 4 of 8 -> correct
-    assert v.vote([s(0, None, False)], 8) == (False, False)   # nothing executed
-    out = v.summarize(samples, [1, 4, 8])
+    assert vote(samples, 1) == (False, False)        # greedy-like: first sample wrong
+    assert vote(samples, 4) == (False, True)         # 2-2 tie between B and A -> earliest (B) wins; pass@4 true
+    assert vote(samples, 8) == (True, True)          # A has 4 of 8 -> correct
+    assert vote([s(0, None, False)], 8) == (False, False)   # nothing executed
+    out = summarize_votes(samples, [1, 4, 8])
     assert out["maj@8"] == 100.0 and out["maj@4"] == 0.0 and out["pass@4"] == 100.0 and out["n_items"] == 1

@@ -2,6 +2,7 @@
 and the exact McNemar test used to compare two arms."""
 from __future__ import annotations
 
+from collections import Counter
 from math import comb
 
 from .plan_verifier import extract_plan_and_sql, schema_items, score_plan
@@ -24,10 +25,11 @@ def r_ves_reward(ratio: float | None, bins) -> float:
     return 0.0
 
 
-def score_item(row: dict, text: str, backend: SingleDBSQLiteBackend, r_ves: dict | None = None) -> dict:
+def score_item(row: dict, text: str, backend: SingleDBSQLiteBackend, r_ves: dict | None = None,
+               weights: dict | None = None) -> dict:
     """One prediction -> flat record (saved to predictions.jsonl). r_ves={'repeats','bins'} times correct answers."""
     plan, sql = extract_plan_and_sql(text)
-    _, r_plan, d = score_plan(text, row.get("ddl_schema", "{}"), row.get("join_graph", []))
+    _, r_plan, d = score_plan(text, row.get("ddl_schema", "{}"), row.get("join_graph", []), weights)
     ex = backend.execute(row["db_path"], row["gold_sql"], sql or "")
     wex = None
     if row.get("witness_db_paths"):
@@ -98,3 +100,29 @@ def mcnemar(a: dict[str, bool], b: dict[str, bool]) -> dict:
     p = min(1.0, 2 * sum(comb(n, j) for j in range(k + 1)) / 2 ** n) if n else 1.0
     delta = 100 * (sum(b[i] for i in ids) - sum(a[i] for i in ids)) / max(len(ids), 1)
     return {"n_items": len(ids), "only_treat": n10, "only_base": n01, "delta_pp": round(delta, 2), "p_value": round(p, 4)}
+
+
+def vote(samples: list[dict], k: int) -> tuple[bool, bool]:
+    """(maj@k, pass@k) for one question: samples ordered by index; vote by execution result; tie -> earliest sample."""
+    first = samples[:k]
+    counts = Counter(s["result_hash"] for s in first if s["result_hash"])
+    if not counts:
+        return False, False
+    top = max(counts.values())
+    winner = next(s for s in first if s["result_hash"] and counts[s["result_hash"]] == top)
+    return winner["ex"], any(s["ex"] for s in first)
+
+
+def summarize_votes(preds: list[dict], ks) -> dict:
+    """maj@k and pass@k (percent) for every k, from the same samples (first k of n)."""
+    by_item = {}
+    for p in sorted(preds, key=lambda p: (p["id"], p["sample"])):
+        by_item.setdefault(p["id"], []).append(p)
+    out = {"n_items": len(by_item), "per_item": {}}
+    for k in ks:
+        res = {i: vote(s, k) for i, s in by_item.items()}
+        out[f"maj@{k}"] = round(100 * sum(m for m, _ in res.values()) / max(len(res), 1), 2)
+        out[f"pass@{k}"] = round(100 * sum(p for _, p in res.values()) / max(len(res), 1), 2)
+        for i, (m, _) in res.items():
+            out["per_item"].setdefault(i, {})[f"maj@{k}"] = m
+    return out
