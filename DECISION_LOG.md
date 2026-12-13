@@ -214,3 +214,19 @@ log_metric to reward functions (r_format/r_plan/r_exec in the health report), cl
 - requirements.txt now lists flash-linear-attention (setup installs it on future machines); check.py warns
   (fast Qwen3.5 kernels) if it is missing; setup's version freeze includes it.
 - W&B login check accepts the new CoreWeave host (api.forge.coreweave.com) in ~/.netrc, not only api.wandb.ai.
+
+## Update 13 Dec 11:50 — Gate 2 and Gate 3 passed; option B for RL
+
+- Gate 2 (Qwen3.5-4B): EX Arm 0 -> Arm 1: Eval-BIRD 27.7 -> 37.0 (33 -> 44 of 119; McNemar p=0.027), Eval-Custom
+  21.8 -> 42.3 (17 -> 33 of 78; p=0.0004); W-EX 21.4 -> 67.9; faithfulness 43 -> 80 (BIRD); format_ok ~99%,
+  truncated ~1%. Banking 25 -> 68 vs telecom 20 -> 28 (30 SFT examples each). Schema hallucination not reduced
+  (BIRD 21 -> 22, Custom 7 -> 12): the main remaining error type. SFT: 29 min, loss 0.20, 80 s/step on slow kernels.
+- Installed flash-linear-attention 0.6.1 before `filter` (causal-conv1d skipped, optional).
+- Gate 3: pool 686 -> in-window 391 (+40 zero-signal) = 431 training prompts; histogram 0/8: 260, 8/8: 35.
+  Smoke (25 steps, Arm 3 settings): 148 s/step, GPU 90%, peak 47.0/48.0 GB with recurring OOM-retry warnings,
+  reward 0.63 -> 0.81, r_format 0.05, KL 0.019, entropy 0.127 -> 0.078 (watch).
+- Decision B, made before any RL results: keep 8 prompts x 8 rollouts per step (DEVIATION from the pre-registered
+  "6 prompts if > 75 s" fallback: credit and time allow ~12.5 h, and more rollouts per step better serve the
+  pass-rate goal); memory fix per_device 4 x accumulation 16 (same 64 completions, same GRPO maths, half the peak
+  memory per micro-batch). Monitoring limits matched to reality: step_seconds_limit 75 -> 160,
+  max_loss_minutes 15 -> 30. Both arms identical. vLLM sleep mode kept in reserve if memory stays near 98%.

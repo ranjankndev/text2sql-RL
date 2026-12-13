@@ -16,14 +16,14 @@ guard:
   max_kl: 0.15                            # stop if KL stays above this for 2 logs in a row (writes KL_STOPPED)
   keep_checkpoints: [50, 100, 150]        # evaluated steps, never pruned
   keep_last: 2                            # plus the newest 2, so a crash loses at most save_steps
-  max_loss_minutes: 15                    # preflight: save_steps x monitor.step_seconds_limit must stay within this
+  max_loss_minutes: 30                    # preflight: save_steps x monitor.step_seconds_limit must stay within this
 
 smoke:                                    # 25-step smoke test in the filter stage (step time, memory, GPU use)
   max_steps: 25
   keep_checkpoints: [20]
 
 monitor:                                  # healthy bands used by the health report (watch_run.py); KL limit = guard.max_kl
-  step_seconds_limit: 75
+  step_seconds_limit: 160                 # Gate 3 smoke test measured ~148 s/step on the A6000 (was 75)
   flat_after_frac: 0.5                    # a reward not rising after this share of max_steps is flagged as flat
   stall_checkpoints: 3                    # no new checkpoint for this many save intervals (+ grace) = possibly stalled
   stall_grace_s: 600
@@ -44,8 +44,8 @@ grpo:                                     # passed as-is to trl.GRPOConfig
   mask_truncated_completions: true
   beta: 0.02
   num_generations: 8
-  per_device_train_batch_size: 8          # completions; 8 x 8 accum = 64 = 8 prompts x 8 rollouts per step
-  gradient_accumulation_steps: 8          # (8 not 16 per micro-batch: banking prompts are ~5k tokens)
+  per_device_train_batch_size: 4          # completions per micro-batch; 4 x 16 accum = 64 = 8 prompts x 8 rollouts per step
+  gradient_accumulation_steps: 16         # Gate 3: 8 x 8 peaked at 47/48 GB with OOM retries; 4 x 16 = same GRPO, half the memory
   learning_rate: 2.0e-5
   warmup_steps: 10
   lr_scheduler_type: constant_with_warmup
