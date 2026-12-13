@@ -189,3 +189,14 @@ stand-ins, and checked the hf 2.2.0 CLI. No blockers. Six should-fix items, all 
 - S6: `pipeline.sh publish` prints PUBLISH FAILED and exits 1 on an upload error.
 Left for the rehearsal (cannot be checked without a GPU): vLLM LoRA on Qwen3.5 linear-attention modules, TRL passing
 log_metric to reward functions (r_format/r_plan/r_exec in the health report), clean Qwen3.5 weight loading.
+
+## Update 13 Dec 07:45 — Gate 5 audit helper
+
+- `compare_arms.py --audit <run folder>` samples `audit.n` (30) disagreements (exactly one of Arm 2 / Arm 3 right at
+  the last step), round-robin over split x difficulty with the fixed seed, into results/audit_pairs.csv (question,
+  evidence, gold SQL, both SQLs, both plans, result buckets, which arm was right, empty error_category). `--tally <csv>`
+  counts the labels per split and winning arm into audit_tally.md and flags empty or unknown labels. Settings in
+  configs/eval.yaml `audit`. Added as a mode of compare_arms.py (no new script). Tested on the rehearsal's predictions
+  with simulated correctness (the real rehearsal has no disagreements: every arm scored 0).
+- Considered and skipped: an automatic gate log. W&B plus results/summary.md, comparison.json and
+  results/filter/summary.json already hold every gate number; DECISION_LOG.md stays the lab notebook.

@@ -28,6 +28,14 @@ vote:
 
 compare: {base: arm2, treat: arm3}   # Arm 3 vs Arm 2 at every step in guard.keep_checkpoints
 
+# Gate 5 error analysis (compare_arms.py --audit <run folder>): sample items where exactly one of the two arms is right
+# at `step` (null = last evaluated step), spread over splits and difficulty, into a CSV you label by hand;
+# --tally <csv> then counts the labels. The category describes the error of the arm that got it wrong.
+audit:
+  n: 30
+  step: null
+  categories: [join_or_fanout, filter_or_cutoff, aggregate, value_literal, order_or_limit, other]
+
 # armX_sN means: model of armX plus the LoRA adapter saved at step N.
 targets:
   arm0: {model: "{base}", one_shot: true}

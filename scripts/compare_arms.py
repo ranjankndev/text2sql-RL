@@ -2,15 +2,24 @@
 Reads only results/; writes results/comparison.json and results/summary.md.
 
     python scripts/compare_arms.py -c configs/eval.yaml
+
+Gate 5 error analysis (CPU only; on the laptop use the pulled run folder):
+
+    python scripts/compare_arms.py -c configs/eval.yaml --audit pulled/<run_id>    # -> <run>/results/audit_pairs.csv
+    python scripts/compare_arms.py -c configs/eval.yaml --tally pulled/<run_id>/results/audit_pairs.csv
 """
+import csv
 import json
+import random
+import re
 import sys
+from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from t2s.config import cli, load_config  # noqa: E402
-from t2s.data import load_jsonl  # noqa: E402
+from t2s.data import load_jsonl, load_split  # noqa: E402
 from t2s.metrics import mcnemar  # noqa: E402
 
 COLS = ["ex", "set_ex", "soft_f1", "r_ves", "wex", "collision_gap_pp", "plan_sql_faithful", "table_recall",
@@ -46,7 +55,78 @@ def integrity(cfg, base: str, treat: str) -> dict:
             "unexpected_config_differences": diff, "ok": same_file and len(codes) == 1 and not diff}
 
 
+def audit(cfg, run_dir: Path, base: str, treat: str, step: str) -> None:
+    """Write `audit.n` disagreements (exactly one arm right) to a CSV for hand labelling, spread over split x difficulty."""
+    res, a = run_dir / "results", cfg["audit"]
+    plan = lambda t: (re.search(r"<plan>(.*?)</plan>", t or "", re.S) or [None, ""])[1].strip()  # noqa: E731
+    pool = []
+    for split_file in cfg["eval"]["splits"]:
+        split = Path(split_file).stem
+        files = {arm: res / f"{arm}_s{step}" / split / "predictions.jsonl" for arm in (base, treat)}
+        if not all(f.exists() for f in files.values()):
+            print(f"  {split}: no predictions for {base}_s{step} and {treat}_s{step}; skipped")
+            continue
+        pred = {arm: {r["id"]: r for r in load_jsonl(f) if r["sample"] == 0} for arm, f in files.items()}
+        items = {r["id"]: r for r in load_split(cfg, split_file)}
+        for i in sorted(set(pred[base]) & set(pred[treat])):
+            pb, pt = pred[base][i], pred[treat][i]
+            if bool(pb["ex"]) == bool(pt["ex"]):
+                continue
+            q = items.get(i, {})
+            pool.append({"split": split, "id": i, "difficulty": pb.get("difficulty") or q.get("difficulty_orig", ""),
+                         "domain": pb.get("domain", ""), "right": treat if pt["ex"] else base,
+                         "question": q.get("question", ""), "evidence": q.get("evidence", ""), "gold_sql": q.get("gold_sql", ""),
+                         f"{base}_sql": pb.get("sql") or "", f"{treat}_sql": pt.get("sql") or "",
+                         f"{base}_result": pb.get("bucket", ""), f"{treat}_result": pt.get("bucket", ""),
+                         f"{base}_plan": plan(pb.get("completion")), f"{treat}_plan": plan(pt.get("completion")),
+                         "error_category": "", "notes": ""})
+    if not pool:
+        sys.exit(f"No disagreements found in {res} at step {step}.")
+    groups = defaultdict(list)            # round-robin over (split, difficulty) so no group crowds out the others
+    for r in pool:
+        groups[(r["split"], r["difficulty"])].append(r)
+    rng = random.Random(cfg["seed"])
+    for g in groups.values():
+        rng.shuffle(g)
+    picked, keys = [], sorted(groups)
+    while len(picked) < min(a["n"], len(pool)):
+        for k in keys:
+            if groups[k] and len(picked) < a["n"]:
+                picked.append(groups[k].pop())
+    out = res / "audit_pairs.csv"
+    with open(out, "w", newline="", encoding="utf-8-sig") as fh:     # utf-8-sig: Excel opens it correctly
+        w = csv.DictWriter(fh, fieldnames=["n", *picked[0].keys()])
+        w.writeheader()
+        for n, r in enumerate(picked, 1):
+            w.writerow({"n": n, **r})
+    wins = Counter(r["right"] for r in pool)
+    print(f"{len(pool)} disagreements at step {step} ({treat} right {wins[treat]}, {base} right {wins[base]}); "
+          f"{len(picked)} sampled -> {out}")
+    print(f"Fill error_category (the error of the arm that got it wrong) with one of: {', '.join(a['categories'])}")
+
+
+def tally(cfg, csv_path: Path) -> None:
+    """Count the hand labels per split and per winning arm; flags empty or unknown labels."""
+    rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
+    cats, bad = cfg["audit"]["categories"], [r["n"] for r in rows if r["error_category"].strip() not in cfg["audit"]["categories"]]
+    if bad:
+        print(f"WARNING: rows {', '.join(bad)} have an empty or unknown error_category (allowed: {', '.join(cats)})")
+    t = Counter((r["split"], r["right"], r["error_category"].strip()) for r in rows if r["n"] not in bad)
+    cols = sorted({(s, w) for s, w, _ in t})
+    lines = ["| error of the losing arm | " + " | ".join(f"{s}: {w} right" for s, w in cols) + " | total |",
+             "|" + "---|" * (len(cols) + 2)]
+    for c in cats:
+        n = [t[(s, w, c)] for s, w in cols]
+        lines.append(f"| {c} | " + " | ".join(map(str, n)) + f" | {sum(n)} |")
+    table = "\n".join(lines) + "\n"
+    out = csv_path.with_name("audit_tally.md")
+    out.write_text(table, encoding="utf-8")
+    print(table + f"Wrote {out} ({len(rows) - len(bad)} labelled rows)")
+
+
 def extra(ap):
+    ap.add_argument("--audit", metavar="RUN_DIR", help="write the Gate 5 audit CSV for this run folder")
+    ap.add_argument("--tally", metavar="CSV", help="count the labels of a filled audit CSV")
     ap.add_argument("--base", help="default: compare.base in eval.yaml")
     ap.add_argument("--treat", help="default: compare.treat in eval.yaml")
     ap.add_argument("--steps", nargs="+", help="default: guard.keep_checkpoints of the GRPO config")
@@ -57,6 +137,10 @@ def main():
     grpo = load_config(Path(a.config).parent / "grpo_common.yaml", a.overlay, a.set)
     a.base, a.treat = a.base or cfg["compare"]["base"], a.treat or cfg["compare"]["treat"]
     a.steps = a.steps or [str(s) for s in grpo["guard"]["keep_checkpoints"]]
+    if a.tally:
+        return tally(cfg, Path(a.tally))
+    if a.audit:
+        return audit(cfg, Path(a.audit), a.base, a.treat, str(cfg["audit"]["step"] or a.steps[-1]))
     res = Path(cfg["paths"]["results"])
     report = {"ablation_integrity": integrity(cfg, a.base, a.treat)}
     for split in [Path(s).stem for s in cfg["eval"]["splits"]]:

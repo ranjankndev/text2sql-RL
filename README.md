@@ -51,6 +51,10 @@ uploads changed run files to a private Hugging Face repo every 15 min.
 data (not checkpoints; `-IncludeCheckpoints` to copy them too) to `pulled\<run_id>\` and prints `SAFE TO DESTROY` only if
 every file arrived with the same size and the checkpoints are verified on the hub.
 
+**Gate 5 error analysis (laptop, CPU):** `python scripts\compare_arms.py -c configs\eval.yaml --audit pulled\<run_id>` writes
+`results\audit_pairs.csv`: `audit.n` (30) items where exactly one of Arm 2 / Arm 3 is right, spread over splits and
+difficulty. Label `error_category` in Excel, then `--tally <csv>` writes `audit_tally.md`.
+
 ## Evaluation metrics
 
 | Metric | Where | Standard? |
