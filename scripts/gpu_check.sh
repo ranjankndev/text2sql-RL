@@ -35,7 +35,9 @@ free_gb=$(( (total - used) / 1024 ))
                                    || bad "GPU memory free: ${free_gb} GB (need ${NEED_GB_GPU}); a smaller card or something else is using it"
 [ "$util" -le 10 ] && ok "GPU utilisation: ${util}%" || warn "GPU utilisation: ${util}% (another job may be running)"
 nvidia-smi --query-gpu=driver_version,compute_cap --format=csv,noheader | head -1 | sed 's/^/  INFO  driver, compute capability: /'
-cuda=$(nvidia-smi | grep -o 'CUDA Version: [0-9.]*' | grep -o '[0-9.]*$' | head -1)
+# Ask the driver itself (works whatever nvidia-smi prints); fall back to the nvidia-smi header.
+cuda=$(python3 -c 'import ctypes; v = ctypes.c_int(); ctypes.CDLL("libcuda.so.1").cuDriverGetVersion(ctypes.byref(v)); print(f"{v.value // 1000}.{v.value % 1000 // 10}")' 2>/dev/null) \
+  || cuda=$(nvidia-smi | grep -oE 'CUDA[^0-9]{0,20}[0-9]+\.[0-9]+' | grep -oE '[0-9]+\.[0-9]+$' | head -1)
 if [ -n "$cuda" ] && [ "$(printf '%s\n%s\n' "$NEED_CUDA" "$cuda" | sort -V | head -1)" = "$NEED_CUDA" ]; then
   ok "driver supports CUDA $cuda (need >= $NEED_CUDA)"
 else
@@ -50,7 +52,7 @@ if [ -z "$procs" ]; then ok "none"; else
   echo "$procs" | sed 's/^/  INFO  /'
   if [ "${1:-}" = "--clean" ]; then
     for pid in $(nvidia-smi --query-compute-apps=pid --format=csv,noheader); do
-      if ps -p "$pid" -o comm= 2>/dev/null | grep -Eq 'python|vllm'; then kill "$pid" && echo "  CLEAN stopped pid $pid"; fi
+      if ps -p "$pid" -o comm= 2>/dev/null | grep -Eiq 'python|vllm'; then kill "$pid" && echo "  CLEAN stopped pid $pid"; fi
     done
     sleep 5
   else
