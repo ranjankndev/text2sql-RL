@@ -183,13 +183,15 @@ def main():
     for split, r in report.items():
         if split != "ablation_integrity":
             for step, m in r.get("steps", {}).items():
-                print(f"{split} step {step}: Arm 3 - Arm 2 = {m['delta_pp']:+.2f} pp, McNemar p = {m['p_value']} "
-                      f"(only Arm 3 {m['only_treat']}, only Arm 2 {m['only_base']})")
+                ci = m.get("ci95_pp")
+                print(f"{split} step {step}: Arm 3 - Arm 2 = {m['delta_pp']:+.2f} pp"
+                      + (f" (95% CI {ci[0]:+.1f} to {ci[1]:+.1f})" if ci else "")
+                      + f", McNemar p = {m['p_value']} (only Arm 3 {m['only_treat']}, only Arm 2 {m['only_base']})")
             if "vote" in r:
                 v = r["vote"]
                 mk = next(k for k in v if k.startswith("mcnemar_"))
                 print(f"{split} voting at step {v['step']}: " + ", ".join(f"{k} {x}" for k, x in v.items()
-                      if "@" in k and not k.startswith("mcnemar")) + f"; {mk}: delta {v[mk]['delta_pp']:+.2f} pp, p = {v[mk]['p_value']}")
+                      if "@" in k and not k.startswith("mcnemar")) + f"; {mk}: delta {v[mk]['delta_pp']:+.2f} pp (95% CI {v[mk]['ci95_pp'][0]:+.1f} to {v[mk]['ci95_pp'][1]:+.1f}), p = {v[mk]['p_value']}")
     integ = report["ablation_integrity"]
     print("Ablation integrity:", "OK" if integ.get("ok") else json.dumps(integ))
     print(f"Wrote {res / 'summary.md'} and {res / 'comparison.json'}")

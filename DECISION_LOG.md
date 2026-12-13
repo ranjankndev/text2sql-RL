@@ -230,3 +230,7 @@ log_metric to reward functions (r_format/r_plan/r_exec in the health report), cl
   pass-rate goal); memory fix per_device 4 x accumulation 16 (same 64 completions, same GRPO maths, half the peak
   memory per micro-batch). Monitoring limits matched to reality: step_seconds_limit 75 -> 160,
   max_loss_minutes 15 -> 30. Both arms identical. vLLM sleep mode kept in reserve if memory stays near 98%.
+- Added the 95% CI of the Arm 3 - Arm 2 difference that the pre-registered results table asks for: Agresti-Min
+  adjusted Wald interval for paired proportions (good coverage with few discordant items), reported with McNemar
+  per split, per step and for maj@k (t2s.metrics.mcnemar ci95_pp; printed by compare_arms.py). To be pulled on the
+  GPU machine at Gate 4, after `rl` and before `eval`.

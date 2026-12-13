@@ -3,7 +3,7 @@ and the exact McNemar test used to compare two arms."""
 from __future__ import annotations
 
 from collections import Counter
-from math import comb
+from math import comb, sqrt
 
 from .plan_verifier import extract_plan_and_sql, schema_items, score_plan
 from .sql_exec import SingleDBSQLiteBackend
@@ -99,7 +99,14 @@ def mcnemar(a: dict[str, bool], b: dict[str, bool]) -> dict:
     k, n = min(n10, n01), n10 + n01
     p = min(1.0, 2 * sum(comb(n, j) for j in range(k + 1)) / 2 ** n) if n else 1.0
     delta = 100 * (sum(b[i] for i in ids) - sum(a[i] for i in ids)) / max(len(ids), 1)
-    return {"n_items": len(ids), "only_treat": n10, "only_base": n01, "delta_pp": round(delta, 2), "p_value": round(p, 4)}
+    # 95% CI of the paired difference: Agresti-Min adjusted Wald (add 1/2 to each cell of the 2x2 table), which keeps
+    # good coverage when few items are discordant, as in a 100-item pilot
+    m, b1, c1 = len(ids) + 2, n10 + 0.5, n01 + 0.5
+    d = (b1 - c1) / m
+    se = sqrt(max(b1 + c1 - (b1 - c1) ** 2 / m, 0.0)) / m
+    ci = [round(100 * max(d - 1.96 * se, -1.0), 2), round(100 * min(d + 1.96 * se, 1.0), 2)]
+    return {"n_items": len(ids), "only_treat": n10, "only_base": n01, "delta_pp": round(delta, 2), "ci95_pp": ci,
+            "p_value": round(p, 4)}
 
 
 def vote(samples: list[dict], k: int) -> tuple[bool, bool]:

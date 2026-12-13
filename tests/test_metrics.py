@@ -81,3 +81,15 @@ def test_majority_vote_and_pass_at_k():
     assert vote([s(0, None, False)], 8) == (False, False)   # nothing executed
     out = summarize_votes(samples, [1, 4, 8])
     assert out["maj@8"] == 100.0 and out["maj@4"] == 0.0 and out["pass@4"] == 100.0 and out["n_items"] == 1
+
+
+def test_mcnemar_ci_paired_difference():
+    from t2s.metrics import mcnemar
+    a = {f"q{i}": i < 40 for i in range(119)}             # Arm 2 right on q0..q39
+    b = {f"q{i}": 5 <= i < 55 for i in range(119)}        # Arm 3 loses 5, gains 15
+    m = mcnemar(a, b)
+    assert (m["only_treat"], m["only_base"], m["delta_pp"]) == (15, 5, 8.4)
+    lo, hi = m["ci95_pp"]
+    assert lo < m["delta_pp"] < hi and lo > 0 and hi < 20    # clearly positive, sensible width
+    same = mcnemar(a, a)
+    assert same["delta_pp"] == 0 and same["ci95_pp"][0] < 0 < same["ci95_pp"][1] and same["p_value"] == 1.0
