@@ -200,3 +200,17 @@ log_metric to reward functions (r_format/r_plan/r_exec in the health report), cl
   with simulated correctness (the real rehearsal has no disagreements: every arm scored 0).
 - Considered and skipped: an automatic gate log. W&B plus results/summary.md, comparison.json and
   results/filter/summary.json already hold every gate number; DECISION_LOG.md stays the lab notebook.
+
+## Update 13 Dec 09:20 — fast kernels for Qwen3.5 before GRPO
+
+- The real SFT log on the A6000 warned that `flash-linear-attention` and `causal_conv1d` are not installed, so
+  transformers runs Qwen3.5's linear-attention layers (Gated DeltaNet) with the slow reference PyTorch code:
+  same results, much slower. Affects transformers forward/backward only (SFT, smoke test, GRPO training steps);
+  vLLM generation and all evals use vLLM's own kernels. SFT (22 steps) was left to finish on the slow path.
+- Decision: install flash-linear-attention (Triton, no compile) at Gate 2, before `filter`, so the smoke test and
+  BOTH RL arms run on the same fast kernels (the ablation stays identical across arms). causal-conv1d is optional
+  (needs a compile for this torch; skipped if it does not build within 15 min). Installed with the version lock as
+  constraint so torch/transformers cannot move.
+- requirements.txt now lists flash-linear-attention (setup installs it on future machines); check.py warns
+  (fast Qwen3.5 kernels) if it is missing; setup's version freeze includes it.
+- W&B login check accepts the new CoreWeave host (api.forge.coreweave.com) in ~/.netrc, not only api.wandb.ai.

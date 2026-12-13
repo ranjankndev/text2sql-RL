@@ -59,7 +59,7 @@ stage_checks() {  # before any GPU stage: stop now on what would otherwise fail,
   fi
   case "$STAGE" in   # W&B only where training happens
     dry|base|rl|arm*) if [ "$(cfg configs/sft.yaml 'c["sft"].get("report_to")' $ov)" = wandb ] || [ "$(cfg configs/grpo_common.yaml 'c["grpo"].get("report_to")' $ov)" = wandb ]; then
-    [ -n "${WANDB_API_KEY:-}" ] || grep -qs api.wandb.ai ~/.netrc || { echo "STOP: W&B is on but not logged in, so training would wait for input forever."
+    [ -n "${WANDB_API_KEY:-}" ] || grep -qsE "wandb|coreweave" ~/.netrc || { echo "STOP: W&B is on but not logged in, so training would wait for input forever."
       echo '  export WANDB_API_KEY=...   or run without W&B: SETS="grpo.report_to=none sft.report_to=none"'; exit 1; }
     fi ;;
   esac
@@ -188,7 +188,7 @@ setup() {   # install what is missing, prove the libraries work, pre-download th
   fi
   python scripts/check.py --env "${ARGS[@]}" || { say "SETUP FAILED: fix the library above"; exit 1; }
   if [ ! -f requirements.lock.txt ]; then
-    pip freeze | grep -iE "^(trl|vllm|transformers|peft|torch|accelerate|datasets|sqlglot|pyyaml|wandb|huggingface.hub)==" > requirements.lock.txt
+    pip freeze | grep -iE "^(trl|vllm|transformers|peft|torch|accelerate|datasets|sqlglot|pyyaml|wandb|huggingface.hub|flash.linear.attention|causal.conv1d)==" > requirements.lock.txt
     echo "Froze the working versions to requirements.lock.txt (commit it: later machines install exactly these)"
   fi
   say "Pre-downloading models to $HF_HOME"

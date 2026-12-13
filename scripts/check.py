@@ -103,11 +103,24 @@ def env_checks(c: dict) -> None:
     check("peft", peft_lora)
     for pkg in ("datasets", "sqlglot", "yaml", "accelerate"):
         check(pkg, lambda p=pkg: f"{p} {version_of(p, mins)}")
+
+    def fast_kernels():   # without them transformers runs Qwen3.5's linear attention in slow reference PyTorch
+        found = {}
+        for mod in ("fla", "causal_conv1d"):
+            try:
+                found[mod] = getattr(importlib.import_module(mod), "__version__", "?")
+            except ImportError:
+                pass
+        if "fla" not in found:
+            return False, "flash-linear-attention missing: GRPO/SFT steps much slower (pip install flash-linear-attention -c requirements.lock.txt)"
+        return True, ", ".join(f"{k} {v}" for k, v in found.items()) + ("" if "causal_conv1d" in found else " (causal-conv1d optional, not installed)")
+    check("fast Qwen3.5 kernels", fast_kernels, warn_only=True)
     if "wandb" in (c["grpo"]["grpo"].get("report_to"), c["sft"]["sft"].get("report_to")):
         def wandb_login():
             version_of("wandb", mins)
             netrc = Path.home() / ".netrc"
-            ok = bool(os.environ.get("WANDB_API_KEY")) or (netrc.exists() and "api.wandb.ai" in netrc.read_text(errors="ignore"))
+            ok = bool(os.environ.get("WANDB_API_KEY")) or (netrc.exists() and any(h in netrc.read_text(errors="ignore")
+                                                                                  for h in ("wandb", "coreweave")))
             return ok, "logged in" if ok else 'no W&B login (training would hang): export WANDB_API_KEY=... or SETS="grpo.report_to=none sft.report_to=none"'
         check("W&B", wandb_login)
     if os.environ.get("HUB_REPO"):

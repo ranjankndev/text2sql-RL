@@ -5,13 +5,14 @@ pytest
 datasets
 
 # Training and evaluation (GPU box): installed by `bash scripts/pipeline.sh setup`, which then checks them
-# (scripts/check_env.py) and freezes the working versions to requirements.lock.txt for every later machine.
+# (scripts/check.py --env) and freezes the working versions to requirements.lock.txt for every later machine.
 trl>=1.20
 peft
 transformers>=5.0          # Qwen3.5 text-only class (Qwen3_5ForCausalLM)
-vllm                       # installs its matching torch; check_env.py verifies Qwen3_5ForCausalLM support
+vllm                       # installs its matching torch; check.py verifies Qwen3_5ForCausalLM support
 torch
 accelerate
-huggingface_hub            # hf CLI: model downloads (setup), backups (scripts/backup.sh)
+huggingface_hub            # hf CLI: model downloads (setup), publish and backup to the hub
+flash-linear-attention     # fast kernels for Qwen3.5's linear-attention layers: same results, much faster training steps
 packaging
 wandb
