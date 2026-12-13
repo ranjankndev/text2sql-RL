@@ -32,6 +32,8 @@ def train_adapter(cfg: dict, out: Path, tok):
          "completion": r["gold_completion"] if r["gold_completion"].endswith(eos) else r["gold_completion"] + eos}
         for r in rows
     ])
+    if len(ds) == 0:
+        raise SystemExit(f"{cfg['data']['train_file']} has no rows.")
     print(f"SFT on {len(ds)} rows. First prompt:\n{ds[0]['prompt']}", flush=True)
     run_dir = out / "sft_run"
     ckpt = last_complete_checkpoint(run_dir)
@@ -43,6 +45,9 @@ def train_adapter(cfg: dict, out: Path, tok):
         peft_config=lora_config(cfg),
     )
     assert_no_vision_trainable(trainer.model)
+    ids = trainer.train_dataset[0]["input_ids"]   # the model must learn to stop with exactly one EOS
+    assert ids[-1] == tok.eos_token_id and ids[-2] != tok.eos_token_id, \
+        f"first SFT row should end with exactly one {eos!r}: {tok.convert_ids_to_tokens(ids[-6:])}"
     if ckpt:
         print(f"[resume] SFT from {ckpt.name}", flush=True)
     trainer.train(resume_from_checkpoint=str(ckpt) if ckpt else None)

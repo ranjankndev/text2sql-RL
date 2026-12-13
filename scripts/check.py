@@ -124,12 +124,14 @@ def length_checks(c: dict) -> None:
     def lengths(cfg, split, one_shot=False):
         return [(r["id"], n(render_prompt(r, tok, cfg, one_shot)), n(r["gold_completion"]) + 1) for r in load_split(cfg, split)]
 
-    sample = render_prompt(load_split(c["sft"], "sft_train.jsonl", 1)[0], tok, c["sft"])
+    check("pad token differs from EOS", lambda: (tok.pad_token_id != tok.eos_token_id,
+          f"pad {tok.pad_token!r}, eos {tok.eos_token!r} (harmless for TRL SFT, which masks padding by position)"), warn_only=True)
+    sample = render_prompt(load_split(c["sft"], c["sft"]["data"]["train_file"], 1)[0], tok, c["sft"])
     check("thinking off", lambda: ("<think>" not in sample or sample.rstrip().endswith("</think>"), "prompt ends with an empty think block"))
     L = lengths(c["sft"], c["sft"]["data"]["train_file"])
     w = max(L, key=lambda x: x[1] + x[2])
     check("SFT prompt+answer <= max_length", lambda: (w[1] + w[2] <= sft["max_length"], f"longest {w[1] + w[2]} ({w[0]}) vs {sft['max_length']}"))
-    G = lengths(c["grpo"], "grpo_pool.jsonl")
+    G = lengths(c["grpo"], c["filter"]["filter"]["input_file"])   # the pool the filtered file is drawn from
     mp, budget, ctx = max(x[1] for x in G), grpo["max_completion_length"], grpo["vllm_max_model_length"]
     check("GRPO prompt+completion <= vLLM context", lambda: (mp + budget <= ctx, f"{mp} + {budget} = {mp + budget} vs {ctx}"))
     over = [x[0] for x in G if x[2] > budget]

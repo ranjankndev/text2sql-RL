@@ -75,7 +75,7 @@ run() {  # run <step> <command...>: timestamped log per attempt, GPU usage recor
   fi
   start=$(date +%s)
   set +e; "$@" 2>&1 | tee -a "$log"; code=${PIPESTATUS[0]}; set -e
-  [ -n "$mon" ] && kill "$mon" 2> /dev/null
+  [ -n "$mon" ] && { kill "$mon" 2> /dev/null || true; }   # monitor may have exited already; must not abort under set -e
   if [ -s "$gpu" ]; then
     awk -F', ' -v secs=$(( $(date +%s) - start )) '{ n++; u += $2; if ($2 >= 50) b++; if ($3 > p) p = $3; t = $4 }
       END { if (n) printf "[gpu] %d min: average utilization %.0f%%, busy (>=50%%) %.0f%% of the time, peak memory %.1f / %.1f GB (%.0f%%)\n",
@@ -116,7 +116,9 @@ setup() {   # install what is missing, prove the libraries work, pre-download th
   fi
   say "Pre-downloading models to $HF_HOME"
   for m in $( (cfg configs/sft.yaml 'c["model"]["base"]'; SETV=(); cfg configs/sft.yaml 'c["model"]["base"]' $DRY) | sort -u); do
-    for try in 1 2 3; do hf download "$m" --quiet > /dev/null && { echo "  $m: cached"; break; }; echo "  $m: attempt $try failed"; sleep 10; done
+    cached=0
+    for try in 1 2 3; do hf download "$m" --quiet > /dev/null && { echo "  $m: cached"; cached=1; break; }; echo "  $m: attempt $try failed"; sleep 10; done
+    [ "$cached" = 1 ] || { say "SETUP FAILED: could not download $m"; exit 1; }
   done
   say "SETUP OK (next: bash scripts/pipeline.sh preflight)"
 }
@@ -242,7 +244,7 @@ case "$STAGE" in
     every=$(cfg configs/base.yaml 'c["ops"]["backup_minutes"]')
     echo "Backing up runs/ to $repo (private) every $every min. Merged Arm 1 weights are skipped (rebuilt from the adapter)."
     exec hf upload "$repo" . . --private --every "$every" --include "runs/*" --include "requirements.lock.txt" \
-      --exclude "*/merged/*" --exclude "*.tmp/*" --exclude "*.tmp" ;;
+      --exclude "*/merged/*" --exclude "*/smoke_*/*" --exclude "*.tmp/*" --exclude "*.tmp" ;;
 
   *) sed -n '2,29p' "$0"; exit 1 ;;
 esac

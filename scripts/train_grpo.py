@@ -11,6 +11,7 @@
 """
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -85,7 +86,8 @@ def main():
     ])
 
     g, guard_cfg = cfg["grpo"], cfg["guard"]
-    os.environ.setdefault("WANDB_RUN_ID", cfg["run_name"])   # a resumed run continues the same W&B run
+    # unique per run folder, so a NEW_RUN=1 run never appends to an older run's chart; a resume continues the same W&B run
+    os.environ.setdefault("WANDB_RUN_ID", re.sub(r"[^A-Za-z0-9_.-]", "-", f"{cfg['run_id']}_{cfg['run_name']}"))
     os.environ.setdefault("WANDB_RESUME", "allow")
     guard = KLGuard(guard_cfg["max_kl"], out)
     callbacks = [guard, PruneCheckpoints(out, guard_cfg["keep_checkpoints"], guard_cfg["keep_last"])]

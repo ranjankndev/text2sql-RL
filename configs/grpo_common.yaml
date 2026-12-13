@@ -57,4 +57,4 @@ grpo:                                     # passed as-is to trl.GRPOConfig
   vllm_mode: colocate
   vllm_gpu_memory_utilization: 0.35
   vllm_max_model_length: 7168             # longest prompt ~5k tokens + 512 completion; TRL 1.20 never truncates prompts
-  report_to: wandb                        # or none
+  report_to: none                         # W&B off; set to wandb to log runs

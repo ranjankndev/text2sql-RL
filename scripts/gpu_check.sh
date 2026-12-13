@@ -68,7 +68,7 @@ ram=$(free -g | awk '/Mem:/ {print $7}')
 cpus=$(nproc)
 [ "$cpus" -ge 8 ] && ok "CPU cores: $cpus" || warn "CPU cores: $cpus (8+ recommended: SQL rewards run on the CPU)"
 curl -sS -m 10 -o /dev/null https://huggingface.co && ok "internet: huggingface.co reachable (models)" || bad "huggingface.co not reachable"
-curl -sS -m 10 -o /dev/null https://pypi.org/simple/ && ok "internet: pypi.org reachable (installs)" || bad "pypi.org not reachable"
+curl -sS -m 10 -o /dev/null https://pypi.org/simple/pip/ && ok "internet: pypi.org reachable (installs)" || bad "pypi.org not reachable"
 
 echo "== Code, data, runs"
 [ -f "$ROOT/script/scripts/pipeline.sh" ] && ok "code at $ROOT/script" || bad "no $ROOT/script/scripts/pipeline.sh: clone or upload first"
