@@ -234,3 +234,6 @@ log_metric to reward functions (r_format/r_plan/r_exec in the health report), cl
   adjusted Wald interval for paired proportions (good coverage with few discordant items), reported with McNemar
   per split, per step and for maj@k (t2s.metrics.mcnemar ci95_pp; printed by compare_arms.py). To be pulled on the
   GPU machine at Gate 4, after `rl` and before `eval`.
+- Secondary comparison added: each RL arm vs Arm 1 (SFT) at every evaluated step and split, McNemar + 95% CI
+  (compare.reference: arm1 in eval.yaml; compare_arms.py "vs arm1" lines and comparison.json vs_arm1). Primary
+  pre-registered test stays Arm 3 vs Arm 2.

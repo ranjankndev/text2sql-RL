@@ -124,6 +124,42 @@ def tally(cfg, csv_path: Path) -> None:
     print(table + f"Wrote {out} ({len(rows) - len(bad)} labelled rows)")
 
 
+def counts_table(cfg, res: Path, last: str, ex) -> str:
+    """Correct answers out of the total per split (and overall) for each arm, RL arms at their last evaluated step,
+    then what each model fixed and broke against the one it was trained from (Arm 1 vs Arm 0, RL arms vs Arm 1)."""
+    splits = [Path(s).stem for s in cfg["eval"]["splits"]]
+    cols = [t if "adapter_dir" not in v else f"{t}_s{last}" for t, v in cfg["targets"].items()]
+    pred = {c: {sp: ex(res / c / sp / "predictions.jsonl") for sp in splits if (res / c / sp / "predictions.jsonl").exists()}
+            for c in cols}
+    cols = [c for c in cols if len(pred[c]) == len(splits)]
+    if not cols:
+        return ""
+    cell = lambda k, n: f"{k} ({100 * k / n:.1f}%)" if n else "-"  # noqa: E731
+    out = ["", f"Correct answers (RL arms at step {last})", "",
+           "| split (items) | " + " | ".join(cols) + " |", "|" + "---|" * (len(cols) + 1)]
+    tot_n = 0
+    for sp in splits:
+        n = len(pred[cols[0]][sp])
+        tot_n += n
+        out.append(f"| {sp} ({n}) | " + " | ".join(cell(sum(pred[c][sp].values()), n) for c in cols) + " |")
+    out.append(f"| **total** ({tot_n}) | " + " | ".join(cell(sum(sum(v.values()) for v in pred[c].values()), tot_n)
+                                                  for c in cols) + " |")
+    ref = cfg["compare"].get("reference")
+    parent = {c: (cols[0] if c == ref else ref) for c in cols[1:]}      # Arm 1 from Arm 0; RL arms from Arm 1
+    out += ["", "| change | " + " | ".join(splits) + " | total |", "|" + "---|" * (len(splits) + 2)]
+    for c, par in parent.items():
+        if par not in pred:
+            continue
+        row, fx_all, br_all = [], 0, 0
+        for sp in splits:
+            a, b = pred[par][sp], pred[c][sp]
+            fx, br = sum(b[i] and not a[i] for i in b if i in a), sum(a[i] and not b[i] for i in b if i in a)
+            fx_all, br_all = fx_all + fx, br_all + br
+            row.append(f"{fx - br:+d} (fixed {fx}, broke {br})")
+        out.append(f"| {c} vs {par} | " + " | ".join(row) + f" | {fx_all - br_all:+d} (fixed {fx_all}, broke {br_all}) |")
+    return "\n".join(out) + "\n"
+
+
 def extra(ap):
     ap.add_argument("--audit", metavar="RUN_DIR", help="write the Gate 5 audit CSV for this run folder")
     ap.add_argument("--tally", metavar="CSV", help="count the labels of a filled audit CSV")
@@ -143,16 +179,23 @@ def main():
         return audit(cfg, Path(a.audit), a.base, a.treat, str(cfg["audit"]["step"] or a.steps[-1]))
     res = Path(cfg["paths"]["results"])
     report = {"ablation_integrity": integrity(cfg, a.base, a.treat)}
+    ex = lambda p: {r["id"]: r["ex"] for r in load_jsonl(p) if r["sample"] == 0}  # noqa: E731
+    ref = cfg["compare"].get("reference")
     for split in [Path(s).stem for s in cfg["eval"]["splits"]]:
         per_step = {}
         for s in a.steps:
             pa, pb = res / f"{a.base}_s{s}" / split / "predictions.jsonl", res / f"{a.treat}_s{s}" / split / "predictions.jsonl"
             if pa.exists() and pb.exists():
-                ex = lambda p: {r["id"]: r["ex"] for r in load_jsonl(p) if r["sample"] == 0}  # noqa: E731
                 per_step[s] = mcnemar(ex(pa), ex(pb))
         if per_step:
             report[split] = {"steps": per_step,
                              "sign_consistent_positive": all(v["delta_pp"] > 0 for v in per_step.values())}
+        pr = res / str(ref) / split / "predictions.jsonl"      # secondary: each RL arm vs SFT (reference)
+        if ref and pr.exists():
+            vs = {f"{arm}_s{s}": mcnemar(ex(pr), ex(res / f"{arm}_s{s}" / split / "predictions.jsonl"))
+                  for arm in (a.base, a.treat) for s in a.steps if (res / f"{arm}_s{s}" / split / "predictions.jsonl").exists()}
+            if vs:
+                report.setdefault(split, {})[f"vs_{ref}"] = vs
         last = a.steps[-1]   # self-consistency at the final step: does the gap survive voting?
         va, vb = res / f"{a.base}_s{last}" / split / "vote.json", res / f"{a.treat}_s{last}" / split / "vote.json"
         if va.exists() and vb.exists():
@@ -178,10 +221,14 @@ def main():
     if vlines:
         ks = sorted({k for f in res.glob("*/*/vote.json") for k in json.loads(f.read_text()) if "@" in k})
         table += "\n| target | split | " + " | ".join(ks) + " |\n|" + "---|" * (len(ks) + 2) + "\n" + "\n".join(vlines) + "\n"
+    table += counts_table(cfg, res, a.steps[-1], ex)
     (res / "summary.md").write_text(table)
     print(table)
     for split, r in report.items():
         if split != "ablation_integrity":
+            for tgt, m in r.get(f"vs_{ref}", {}).items():
+                print(f"{split} {tgt} vs {ref} (SFT): {m['delta_pp']:+.2f} pp (95% CI {m['ci95_pp'][0]:+.1f} to "
+                      f"{m['ci95_pp'][1]:+.1f}), McNemar p = {m['p_value']} (only RL {m['only_treat']}, only SFT {m['only_base']})")
             for step, m in r.get("steps", {}).items():
                 ci = m.get("ci95_pp")
                 print(f"{split} step {step}: Arm 3 - Arm 2 = {m['delta_pp']:+.2f} pp"

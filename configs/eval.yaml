@@ -26,7 +26,8 @@ vote:
   ks: [1, 4, 8]
   arms: [arm1, arm2, arm3]         # RL arms are scored at their last evaluated step (max of guard.keep_checkpoints)
 
-compare: {base: arm2, treat: arm3}   # Arm 3 vs Arm 2 at every step in guard.keep_checkpoints
+compare: {base: arm2, treat: arm3, reference: arm1}   # Arm 3 vs Arm 2 at every step in guard.keep_checkpoints;
+                                                     # also each RL arm vs the reference (SFT): does RL help at all?
 
 # Gate 5 error analysis (compare_arms.py --audit <run folder>): sample items where exactly one of the two arms is right
 # at `step` (null = last evaluated step), spread over splits and difficulty, into a CSV you label by hand;
