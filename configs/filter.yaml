@@ -7,6 +7,7 @@ filter:
   input_file: grpo_pool.jsonl
   output_file: "{generated}/grpo_filtered.jsonl"
   zero_slice: 40
+  min_in_window: 150             # Gate 3: at least this many prompts the SFT model solves 1..7 of 8 times
 
 eval:
   n: 8

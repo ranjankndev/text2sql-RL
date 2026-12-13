@@ -23,7 +23,8 @@ def main():
     cfg, args = cli(__doc__, "configs/filter.yaml", lock_model=True)
     f, n = cfg["filter"], cfg["eval"]["n"]
     dest = split_path(cfg, f["output_file"])
-    if dest.exists() and not args.force:
+    out = Path(cfg["paths"]["results"]) / "filter"
+    if dest.exists() and (out / "summary.json").exists() and not args.force:   # summary is written last: both = finished
         print(f"{dest} exists. Skipping: both RL arms must use the same filtered file (use --force to redo it).")
         return
     rows = load_split(cfg, f["input_file"], cfg["data"]["limit"])
@@ -37,12 +38,11 @@ def main():
     zeros = [dict(r, pass_k=0, slice="zero_signal") for r in raw if passes[r["id"]] == 0]
     zeros = random.Random(cfg["seed"]).sample(zeros, min(f["zero_slice"], len(zeros)))
 
-    out = Path(cfg["paths"]["results"]) / "filter"
     write_jsonl(out / "predictions.jsonl", preds)
     write_jsonl(dest, in_window + zeros)
     hist = Counter(passes[r["id"]] for r in rows)
     summary = {"pool": len(rows), "in_window": len(in_window), "zero_slice": len(zeros),
-               "histogram_pass_of_n": dict(sorted(hist.items())), "gate3_min_in_window": 150,
+               "histogram_pass_of_n": dict(sorted(hist.items())), "gate3_min_in_window": f["min_in_window"],
                "output_file": str(dest), "output_sha256": sha256_files([dest])}
     atomic_write_text(out / "summary.json", json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))

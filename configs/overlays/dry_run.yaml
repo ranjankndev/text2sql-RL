@@ -30,7 +30,6 @@ grpo:
   max_completion_length: 256
   warmup_steps: 0
   save_steps: 2
-  report_to: none
 
 filter:
   zero_slice: 2

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import torch
@@ -9,6 +10,15 @@ from peft import LoraConfig
 from transformers import AutoModelForCausalLM, AutoTokenizer, TrainerCallback
 
 from .checkpoints import atomic_write_text, prune
+
+
+def wandb_env(cfg: dict, job: str) -> None:
+    """W&B naming from the config: project wandb_project, one group per run folder (arms side by side), and an id
+    unique per run folder + job, so a NEW_RUN never appends to an older chart while a resume continues the same one."""
+    rid = re.sub(r"[^A-Za-z0-9_-]", "-", f"{cfg['run_id']}_{job}")
+    for k, v in {"WANDB_PROJECT": cfg["wandb_project"], "WANDB_RUN_GROUP": str(cfg["run_id"]),
+                 "WANDB_RUN_ID": rid, "WANDB_NAME": rid, "WANDB_RESUME": "allow"}.items():
+        os.environ.setdefault(k, v)
 
 
 def load_tokenizer(path: str):

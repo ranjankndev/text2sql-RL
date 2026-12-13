@@ -106,8 +106,8 @@ def same_result(gold_rows, cand_rows, ordered: bool) -> bool:
 class SingleDBSQLiteBackend:
     """Phase 1 backend: one database snapshot per question."""
 
-    def __init__(self, timeout_s: float = 2.0, max_rows: int = 10_000, workers: int = 8, **_):
-        self.timeout_s, self.max_rows, self.workers = timeout_s, max_rows, workers
+    def __init__(self, timeout_s: float = 2.0, max_rows: int = 10_000, workers: int = 8, gold_timeout_s: float = 10.0, **_):
+        self.timeout_s, self.max_rows, self.workers, self.gold_timeout_s = timeout_s, max_rows, workers, gold_timeout_s
 
     def execute(self, db_path: str, gold_sql: str, cand_sql: str) -> dict:
         """Full detail for evaluation: status, bag match and set match (official BIRD EX)."""
@@ -118,7 +118,7 @@ class SingleDBSQLiteBackend:
         if status != "ok":
             return {"status": status, **fail}
         # Gold SQL is trusted: give it a longer limit so a cold-cache first run never fails a whole item.
-        g_status, gold = _gold(db_path, gold_sql, max(self.timeout_s, 10.0), self.max_rows)
+        g_status, gold = _gold(db_path, gold_sql, max(self.timeout_s, self.gold_timeout_s), self.max_rows)
         if g_status != "ok":
             return {"status": "gold_failed", **fail, "result_hash": result_hash(cand)}
         return {
@@ -131,7 +131,7 @@ class SingleDBSQLiteBackend:
 
     def time_ratio(self, db_path: str, gold_sql: str, cand_sql: str, repeats: int) -> float | None:
         """Gold runtime / predicted runtime (> 1 means the prediction is faster). For R-VES."""
-        g = mean_runtime(db_path, gold_sql, repeats, max(self.timeout_s, 10.0))
+        g = mean_runtime(db_path, gold_sql, repeats, max(self.timeout_s, self.gold_timeout_s))
         c = mean_runtime(db_path, cand_sql, repeats, self.timeout_s)
         return g / c if g and c else None
 

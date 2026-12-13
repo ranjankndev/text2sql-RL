@@ -2,6 +2,7 @@
 # Strings may use {base}, {checkpoints}, {results}, {logs}, {data_dir}; they are filled in at load time.
 
 seed: 42
+wandb_project: text2sql-RL   # W&B project (when sft/grpo report_to: wandb); one W&B group per run folder
 
 # Every output of a run lives in runs/<run_id>/. scripts/pipeline.sh sets it: run_<YYYYmmdd_HHMMSS> for a full run,
 # sample_<YYYYmmdd_HHMMSS>_<model> for a sample rehearsal. Scripts started by hand without it write to runs/manual/.
@@ -73,10 +74,15 @@ reward_weights:                  # the proposal's locked reward scale (R_format 
 ops:                             # operating the GPU machine (scripts/pipeline.sh)
   health_minutes: 10             # health report appended to logs/health_<time>.log during the rl stage
   backup_minutes: 15             # pipeline.sh backup: upload changed run files this often
+  hub_repo: ranjankn/text2sql-RL-runs   # PRIVATE HF model repo: checkpoints + results (publish, backup); laptop pulls no checkpoints
+  gpu_busy_pct: 50                # GPU usage summary per step: share of 5 s samples at or above this utilisation
+  download_retries: 3            # setup: model download attempts (10 s apart is plenty; then it fails loudly)
+  gpu_busy_gb: 2                 # a stage refuses to start if more GPU memory than this is already used
   guard_warn_minutes: 30         # pipeline.sh guard: warn this long before stopping the instance
-  gpu_check: {need_gb_gpu: 40, need_gb_disk: 60, need_cuda: "13.0"}   # gpu_check.sh defaults (env vars override)
+  gpu_check: {need_gb_gpu: 40, need_gb_disk: 60, need_cuda: "13.0", max_util_pct: 10, min_ram_gb: 24, min_cpus: 8}   # gpu_check.sh defaults (env vars override)
 
 sql:                             # SQLite sandbox used by rewards and evaluation
   timeout_s: 2.0
+  gold_timeout_s: 10.0           # gold SQL is trusted: a longer limit so a cold first run never fails an item
   max_rows: 10000
   workers: 8

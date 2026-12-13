@@ -103,12 +103,12 @@ def env_checks(c: dict) -> None:
     check("peft", peft_lora)
     for pkg in ("datasets", "sqlglot", "yaml", "accelerate"):
         check(pkg, lambda p=pkg: f"{p} {version_of(p, mins)}")
-    if c["grpo"]["grpo"].get("report_to") == "wandb":
+    if "wandb" in (c["grpo"]["grpo"].get("report_to"), c["sft"]["sft"].get("report_to")):
         def wandb_login():
             version_of("wandb", mins)
             netrc = Path.home() / ".netrc"
             ok = bool(os.environ.get("WANDB_API_KEY")) or (netrc.exists() and "api.wandb.ai" in netrc.read_text(errors="ignore"))
-            return ok, "logged in" if ok else 'no W&B login (training would hang): export WANDB_API_KEY=... or SETS="grpo.report_to=none"'
+            return ok, "logged in" if ok else 'no W&B login (training would hang): export WANDB_API_KEY=... or SETS="grpo.report_to=none sft.report_to=none"'
         check("W&B", wandb_login)
     if os.environ.get("HUB_REPO"):
         check("hf CLI for backups", lambda: (bool(shutil.which("hf")), shutil.which("hf") or "hf not found: pip install -U huggingface_hub"))
@@ -151,7 +151,8 @@ def length_checks(c: dict) -> None:
     check("evaluated checkpoints are saved and kept", lambda: (all(k % every == 0 and k <= grpo["max_steps"] for k in keep)
           and grpo["max_steps"] in keep, f"save every {every}, keep {keep} + newest {guard['keep_last']}"))
     lim = c["grpo"]["monitor"]["step_seconds_limit"]
-    check("crash loses at most ~15 min", lambda: (every * lim <= 900, f"{every} steps x {lim} s"))
+    loss = guard["max_loss_minutes"]
+    check(f"crash loses at most ~{loss} min", lambda: (every * lim <= loss * 60, f"{every} steps x {lim} s"))
     check("LoRA rank <= eval max_lora_rank", lambda: (c["grpo"]["lora"]["r"] <= ev["max_lora_rank"], f"r={c['grpo']['lora']['r']}"))
     check("SFT loss on answers only", lambda: (sft.get("completion_only_loss") is True, "completion_only_loss"))
     check("filter keeps a zero-signal slice", lambda: (c["filter"]["filter"]["zero_slice"] > 0, f"zero_slice={c['filter']['filter']['zero_slice']}"))

@@ -26,7 +26,7 @@ def judge(arm: str, history: list, cfg: dict) -> list[tuple[str, str, str, str]]
     b, max_kl, step = cfg["monitor"], cfg["guard"]["max_kl"], history[-1]["step"] if history else 0
     up = lambda a, z: z > a + 0.005  # noqa: E731
     down = lambda a, z: z < a - 0.005  # noqa: E731
-    flat = "WARN flat (note it, do not change settings)" if step >= 75 else "early, wait"
+    flat = "WARN flat (note it, do not change settings)" if step >= b["flat_after_frac"] * cfg["grpo"]["max_steps"] else "early, wait"
     # (log key, label, band text, verdict(first, last, now)) -- first/last = mean of the first/last 3 logged values
     rules = [
         ("reward", "reward", "rising", lambda a, z, n: "OK rising" if up(a, z) else flat),
@@ -62,7 +62,7 @@ def report_arm(arm_dir: Path, cfg: dict) -> list[str]:
     done = [c for c in checkpoints(arm_dir) if is_complete(c)]
     finished = (arm_dir / "final").exists()
     if not done:
-        return [f"{arm_dir.name}: no checkpoint yet (first one at step 10). Check logs/ for errors."]
+        return [f"{arm_dir.name}: no checkpoint yet (first one at step {cfg['grpo']['save_steps']}). Check logs/ for errors."]
     last = done[-1]
     state = json.loads((last / "trainer_state.json").read_text())
     history = [h for h in state.get("log_history", []) if "step" in h]
@@ -82,7 +82,7 @@ def report_arm(arm_dir: Path, cfg: dict) -> list[str]:
     limit = cfg["monitor"]["step_seconds_limit"]
     if secs and secs > limit:
         flags.append(f"step time {secs:.0f} s > {limit} s")
-    if not finished and not stopped and secs and age * 60 > 3 * secs * 10 + 600:
+    if not finished and not stopped and secs and age * 60 > cfg["monitor"]["stall_checkpoints"] * secs * cfg["grpo"]["save_steps"] + cfg["monitor"]["stall_grace_s"]:
         flags.append("no new checkpoint for much longer than expected: possibly stalled or crashed (pipeline.sh status)")
     if (arm_dir / "KL_STOPPED").exists():
         flags.append((arm_dir / "KL_STOPPED").read_text().strip() + " -> choose a clean checkpoint to resume")

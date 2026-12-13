@@ -12,9 +12,10 @@
 set -u
 ROOT=${T2S_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}   # /workspace (holds script/ and dataset/)
 # Thresholds: env var > configs/base.yaml ops.gpu_check (if Python + PyYAML are already there) > built-in fallback.
-read -r C_GPU C_DISK C_CUDA < <(python3 -c 'import sys, yaml
-g = yaml.safe_load(open(sys.argv[1]))["ops"]["gpu_check"]; print(g["need_gb_gpu"], g["need_gb_disk"], g["need_cuda"])' \
-  "$(dirname "$0")/../configs/base.yaml" 2>/dev/null || echo "40 60 13.0")
+read -r C_GPU C_DISK C_CUDA C_UTIL C_RAM C_CPU < <(python3 -c 'import sys, yaml
+g = yaml.safe_load(open(sys.argv[1]))["ops"]["gpu_check"]
+print(g["need_gb_gpu"], g["need_gb_disk"], g["need_cuda"], g["max_util_pct"], g["min_ram_gb"], g["min_cpus"])' \
+  "$(dirname "$0")/../configs/base.yaml" 2>/dev/null || echo "40 60 13.0 10 24 8")
 NEED_GB_GPU=${NEED_GB_GPU:-$C_GPU}     # free GPU memory needed (48 GB card for the 4B run; 20 for a 24 GB rehearsal)
 NEED_GB_DISK=${NEED_GB_DISK:-$C_DISK}  # model cache ~10 GB, Arm 1 merged ~9 GB, checkpoints, vLLM
 NEED_CUDA=${NEED_CUDA:-$C_CUDA}        # CUDA version the driver must support (current vLLM/PyTorch wheels need it)
@@ -33,7 +34,7 @@ util=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | he
 free_gb=$(( (total - used) / 1024 ))
 [ "$free_gb" -ge "$NEED_GB_GPU" ] && ok "GPU memory free: ${free_gb} GB of $((total / 1024)) GB" \
                                    || bad "GPU memory free: ${free_gb} GB (need ${NEED_GB_GPU}); a smaller card or something else is using it"
-[ "$util" -le 10 ] && ok "GPU utilisation: ${util}%" || warn "GPU utilisation: ${util}% (another job may be running)"
+[ "$util" -le "$C_UTIL" ] && ok "GPU utilisation: ${util}%" || warn "GPU utilisation: ${util}% (another job may be running)"
 nvidia-smi --query-gpu=driver_version,compute_cap --format=csv,noheader | head -1 | sed 's/^/  INFO  driver, compute capability: /'
 # Ask the driver itself (works whatever nvidia-smi prints); fall back to the nvidia-smi header.
 cuda=$(python3 -c 'import ctypes; v = ctypes.c_int(); ctypes.CDLL("libcuda.so.1").cuDriverGetVersion(ctypes.byref(v)); print(f"{v.value // 1000}.{v.value % 1000 // 10}")' 2>/dev/null) \
@@ -64,9 +65,9 @@ echo "== Disk, memory, network"
 disk=$(df -BG --output=avail "$ROOT" | tail -1 | tr -dc 0-9)
 [ "$disk" -ge "$NEED_GB_DISK" ] && ok "disk free at $ROOT: ${disk} GB" || bad "disk free at $ROOT: ${disk} GB (need ${NEED_GB_DISK})"
 ram=$(free -g | awk '/Mem:/ {print $7}')
-[ "$ram" -ge 24 ] && ok "RAM available: ${ram} GB" || warn "RAM available: ${ram} GB (32+ recommended: merging the 4B model)"
+[ "$ram" -ge "$C_RAM" ] && ok "RAM available: ${ram} GB" || warn "RAM available: ${ram} GB (32+ recommended: merging the 4B model)"
 cpus=$(nproc)
-[ "$cpus" -ge 8 ] && ok "CPU cores: $cpus" || warn "CPU cores: $cpus (8+ recommended: SQL rewards run on the CPU)"
+[ "$cpus" -ge "$C_CPU" ] && ok "CPU cores: $cpus" || warn "CPU cores: $cpus (${C_CPU}+ recommended: SQL rewards run on the CPU)"
 curl -sS -m 10 -o /dev/null https://huggingface.co && ok "internet: huggingface.co reachable (models)" || bad "huggingface.co not reachable"
 curl -sS -m 10 -o /dev/null https://pypi.org/simple/pip/ && ok "internet: pypi.org reachable (installs)" || bad "pypi.org not reachable"
 

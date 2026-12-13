@@ -20,6 +20,7 @@ hf download <you>/t2s-rl-data --repo-type dataset --local-dir dataset/combined
 ## Operating it (GPU machine, inside tmux)
 
 ```bash
+bash scripts/pipeline.sh clean       # 0. free the GPU (Vast's vLLM template runs its own server), temp files
 bash scripts/gpu_check.sh            # 1. fresh machine, BEFORE installing: free GPU memory, CUDA driver, bf16, disk, RAM, net
 bash scripts/pipeline.sh guard 20    #    (own tmux window) STOP the instance after 20 h: billing ends, disk and runs kept
 bash scripts/pipeline.sh setup       # 2. install what is missing + check.py --env + freeze versions + pre-download models
@@ -38,12 +39,17 @@ Options (environment): `NEW_RUN=1` start a new run · `RUN=<run_id>` continue a 
 `MODEL=Qwen/Qwen3-4B` another base model · `SETS="grpo.report_to=none"` extra overrides for every step.
 Rehearse with the real model on samples: `MODEL=Qwen/Qwen3.5-4B bash scripts/pipeline.sh dry`.
 
-**Off-machine backup** (another tmux window, `Ctrl-b c`): `HF_TOKEN=... bash scripts/pipeline.sh backup <hf-user>/t2s-rl-backup`
+**Checkpoints go to Hugging Face, not to the laptop.** With `export HF_TOKEN=<write token>` set before the stages, `base`,
+`filter`, each RL arm and `eval` end by publishing the run (checkpoints, results, logs; no merged weights) to the private
+model repo `ops.hub_repo` (`ranjankn/text2sql-RL-runs`) and verifying every file; the run then holds `HUB_SYNCED.txt`.
+By hand: `bash scripts/pipeline.sh publish [run_id|sample]`. During the 7-hour RL stage also run the rolling backup in
+another tmux window (`Ctrl-b c`): `HF_TOKEN=... bash scripts/pipeline.sh backup` (every `ops.backup_minutes`).
 uploads changed run files to a private Hugging Face repo every 15 min.
 
 **Bring results to the laptop** (PowerShell, in `script\`):
-`.\scripts\pull_results.ps1 -HostName <HOST> -Port <PORT> [-Sample] [-WaitFor arm3]` — copies one run to
-`pulled\<run_id>\` and prints `SAFE TO DESTROY` only if every file arrived with the same size.
+`.\scripts\pull_results.ps1 -HostName <HOST> -Port <PORT> [-Sample] [-WaitFor arm3]` — copies one run's logs, results and
+data (not checkpoints; `-IncludeCheckpoints` to copy them too) to `pulled\<run_id>\` and prints `SAFE TO DESTROY` only if
+every file arrived with the same size and the checkpoints are verified on the hub.
 
 ## Evaluation metrics
 
@@ -74,6 +80,8 @@ verdict. During the `rl` stage the same report is appended automatically to `log
 (`ops.health_minutes` in configs/base.yaml; follow with `tail -f`), and TRL prints the raw metrics every 5 steps into the arm's log. Held-out EX@1 appears as soon as any target is
 scored: the `rl` stage scores Arm 2 (steps 50/100/150) before Arm 3 starts, so real held-out numbers exist at ~4 h.
 W&B shows the same training curves live every 5 steps. The report only reads files; it can never stop training.
+W&B: `export WANDB_API_KEY=...` before the stages; project `wandb_project` in `configs/base.yaml` (text2sql-RL), one group
+per run folder (Arm 2 and Arm 3 side by side). Without W&B: `SETS="grpo.report_to=none sft.report_to=none"`.
 
 ## GPU utilization: measure, then tune (Gate 3)
 
@@ -95,7 +103,7 @@ Decide before Arm 2 starts; never change these between the arms.
 
 | File | Holds |
 |---|---|
-| `configs/base.yaml` | model, paths, prompt, LoRA, SQLite sandbox, **reward weights**, **ops** (health/backup/guard intervals, gpu_check thresholds) |
+| `configs/base.yaml` | model, paths, prompt, LoRA, SQLite sandbox, **reward weights**, **ops** (hub repo, health/backup/guard intervals, gpu_check thresholds) |
 | `configs/sft.yaml` | SFT settings (passed to TRL `SFTConfig`) |
 | `configs/grpo_common.yaml` | GRPO settings (TRL `GRPOConfig`), resume, KL guard, kept checkpoints, **smoke test**, **health bands** |
 | `configs/grpo_arm2.yaml`, `grpo_arm3.yaml` | the arms: differ only in `reward.include_plan`; the pipeline runs every `grpo_arm*.yaml` |
@@ -136,7 +144,7 @@ Re-run the same `pipeline.sh` stage; it continues the current run.
   used the same file, code and config (only `run_name` / `include_plan` may differ).
 - A run is locked to one base model (`MODEL_LOCK.txt`); mixing models is refused.
 - `--force` on any script redoes that step; the old output is renamed, never deleted.
-- Machine lost: on a new machine `hf download <repo> --local-dir .`, then `RUN=<run_id> bash scripts/pipeline.sh base`
+- Machine lost: on a new machine `hf download ranjankn/text2sql-RL-runs --include "runs/<run_id>/*" --local-dir .`, then `RUN=<run_id> bash scripts/pipeline.sh base`
   (re-merges Arm 1 from its adapter) and continue with the stage you were in.
 
 ## Folder layout
@@ -145,7 +153,7 @@ Re-run the same `pipeline.sh` stage; it continues the current run.
 configs/   base (model, paths, prompt, LoRA, sandbox) · sft · grpo_common · grpo_arm2 · grpo_arm3 · eval · filter
            overlays/dry_run.yaml (sample rehearsal)
 src/t2s/   config · data · sql_exec · plan_verifier · rewards · modeling · generation · metrics · evaluation · checkpoints
-scripts/   pipeline.sh  the one entry point on the GPU machine (stages, incl. guard and backup)
+scripts/   pipeline.sh  the one entry point on the GPU machine (stages, incl. guard, backup and publish)
            gpu_check.sh  fresh machine, before installing      pull_results.ps1  laptop: copy a run back, verify
            check.py  libraries / lengths / model load           watch_run.py  health report
            train_sft · train_grpo · evaluate (--vote) · filter_pool · compare_arms

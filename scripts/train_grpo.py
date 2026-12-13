@@ -10,8 +10,6 @@
 - The training file must not change during a run (checked by hash); both arms record data and code hashes.
 """
 import json
-import os
-import re
 import sys
 from pathlib import Path
 
@@ -27,7 +25,7 @@ from t2s.checkpoints import (atomic_write_text, choose_start, finalize_dir, fres
 from t2s.config import cli  # noqa: E402
 from t2s.data import load_split, render_prompt, split_path  # noqa: E402
 from t2s.modeling import (CrashAt, KLGuard, PruneCheckpoints, assert_no_vision_trainable, load_model,  # noqa: E402
-                          load_tokenizer, lora_config)
+                          load_tokenizer, lora_config, wandb_env)
 from t2s.rewards import make_reward_fn  # noqa: E402
 from t2s.sql_exec import SingleDBSQLiteBackend  # noqa: E402
 
@@ -50,10 +48,10 @@ def record_run(cfg: dict, out: Path, train_file: Path, ckpt) -> None:
         if old["code_sha256"] != now["code_sha256"]:
             print("[warn] code changed since this run started; recorded in resolved_config.json", flush=True)
         now["launches"] = old.get("launches", []) + [{"resumed_from": str(ckpt) if ckpt else None,
-                                                      "code_sha256": now["code_sha256"], "git": now["git"]}]
+                                                      "code_sha256": now["code_sha256"], "git": now["git"], "config": cfg}]
         now["code_sha256"], now["git"] = old["code_sha256"], old.get("git")
     else:
-        now["launches"] = [{"resumed_from": None, "code_sha256": now["code_sha256"], "git": now["git"]}]
+        now["launches"] = [{"resumed_from": None, "code_sha256": now["code_sha256"], "git": now["git"], "config": cfg}]
     atomic_write_text(f, json.dumps({**now, "config": cfg}, indent=2))
 
 
@@ -86,9 +84,7 @@ def main():
     ])
 
     g, guard_cfg = cfg["grpo"], cfg["guard"]
-    # unique per run folder, so a NEW_RUN=1 run never appends to an older run's chart; a resume continues the same W&B run
-    os.environ.setdefault("WANDB_RUN_ID", re.sub(r"[^A-Za-z0-9_.-]", "-", f"{cfg['run_id']}_{cfg['run_name']}"))
-    os.environ.setdefault("WANDB_RESUME", "allow")
+    wandb_env(cfg, cfg["run_name"])
     guard = KLGuard(guard_cfg["max_kl"], out)
     callbacks = [guard, PruneCheckpoints(out, guard_cfg["keep_checkpoints"], guard_cfg["keep_last"])]
     if guard_cfg.get("debug_crash_at_step"):

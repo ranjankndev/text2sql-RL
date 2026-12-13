@@ -19,4 +19,4 @@ sft:                             # passed as-is to trl.SFTConfig
   logging_steps: 5
   save_strategy: epoch             # a crash loses at most one epoch (~10 steps); the run resumes from it
   save_total_limit: 1
-  report_to: none
+  report_to: wandb               # needs WANDB_API_KEY; or none

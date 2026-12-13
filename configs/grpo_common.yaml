@@ -16,6 +16,7 @@ guard:
   max_kl: 0.15                            # stop if KL stays above this for 2 logs in a row (writes KL_STOPPED)
   keep_checkpoints: [50, 100, 150]        # evaluated steps, never pruned
   keep_last: 2                            # plus the newest 2, so a crash loses at most save_steps
+  max_loss_minutes: 15                    # preflight: save_steps x monitor.step_seconds_limit must stay within this
 
 smoke:                                    # 25-step smoke test in the filter stage (step time, memory, GPU use)
   max_steps: 25
@@ -23,6 +24,9 @@ smoke:                                    # 25-step smoke test in the filter sta
 
 monitor:                                  # healthy bands used by the health report (watch_run.py); KL limit = guard.max_kl
   step_seconds_limit: 75
+  flat_after_frac: 0.5                    # a reward not rising after this share of max_steps is flagged as flat
+  stall_checkpoints: 3                    # no new checkpoint for this many save intervals (+ grace) = possibly stalled
+  stall_grace_s: 600
   r_format_ok: 0.046                      # OK at or above
   r_format_fail: 0.042                    # FAIL below (between: WARN)
   kl_warn: 0.10
@@ -57,4 +61,4 @@ grpo:                                     # passed as-is to trl.GRPOConfig
   vllm_mode: colocate
   vllm_gpu_memory_utilization: 0.35
   vllm_max_model_length: 7168             # longest prompt ~5k tokens + 512 completion; TRL 1.20 never truncates prompts
-  report_to: none                         # W&B off; set to wandb to log runs
+  report_to: wandb                        # needs WANDB_API_KEY; or none (SETS="grpo.report_to=none")

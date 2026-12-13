@@ -131,3 +131,61 @@ Full audit and the single list of dataset changes (with drop-in code): see `DATA
 Grain rule (final): outermost-SELECT aggregates with aliases replaced by table names, DISTINCT kept; else ROW
 (`t2s.plan_verifier.canonical_grain`). Also: 7 undeclared key joins added to `join_graph` for 3 eval databases.
 Code: gold SQL now gets a 10 s limit (cold-cache first runs reached 1.5 s); model SQL keeps 2 s.
+
+## Update 13 Dec 07:00 — rehearsal on RTX 3090 passed; checkpoints go to the hub, not the laptop
+
+- Rehearsal (Qwen3.5-0.8B, 16 records) completed in ~22 min, crash at step 4 and resume from checkpoint-4 PASS.
+  Machine fixes found on the way: gpu_check reads CUDA from the driver (nvidia-smi format changed with driver 615),
+  `--clean` matches `VLLM::EngineCore`, pypi check fetches one small page. The vllm/vllm-openai Vast template starts a
+  vLLM server under supervisord: `supervisorctl stop vllm` and kill the leftover engine before anything else.
+- Pulling the rehearsal over SSH ran at ~1.1 MB/s; 1.6 GB of it was checkpoints. Standard practice: model files go to a
+  model hub, laptops get logs/metrics. New `pipeline.sh publish` uploads a run (no merged weights) to the private repo
+  `ops.hub_repo` and verifies every file by size, writing `HUB_SYNCED.txt`; it runs automatically after base, filter,
+  each RL arm and eval when HF_TOKEN is set (a missing token only prints a note; training never fails on it).
+  `pull_results.ps1` now skips checkpoints by default and prints SAFE TO DESTROY only when the hub copy is verified and
+  newer than every checkpoint (`-IncludeCheckpoints` restores the old behaviour).
+- EX = 0 in the rehearsal checked: the 0.8B predictions are genuinely wrong (hallucinated columns, wrong joins) and are
+  bucketed correctly; gold answers through the same scorer give 16/16 on both eval sets. Not a bug.
+- The rehearsal now publishes at the same five points as the real run and ends with a hub test: the SFT adapter and the
+  last RL adapter are downloaded back and compared byte for byte (PASS / CHECK line).
+- W&B on again for SFT and GRPO (report_to: wandb), rehearsal included so the login and charts are tested before
+  the real run. Project from base.yaml wandb_project (text2sql-RL); one W&B group per run folder, so Arm 2 and Arm 3 of a
+  run sit side by side; run id = <run_id>_<job>, so a resume continues its chart and NEW_RUN starts a new one
+  (t2s.modeling.wandb_env, used by train_sft and train_grpo). The filter smoke test stays off W&B.
+
+## Update 13 Dec 07:15 — operator review before the second rehearsal
+
+Found by reading every path as it will run, then tested end to end with stand-ins (GPU, nvidia-smi, supervisorctl,
+W&B, Hugging Face) and the real `hf` 2.2.0 CLI's option parsing and exclude matching:
+- publish during the rl stage would have FAILED: the background health log grows while uploading, so its size never
+  matched. Checkpoints, results and data are verified strictly; logs are sent but not verified.
+- publish no longer uploads sft_run/ (SFT's own resume state, dead once SFT is done; ~1 GB+ at 4B); backup skips it too.
+- Fail-fast checks before every GPU stage (stage_checks): GPU memory already used (ops.gpu_busy_gb; Vast's vLLM
+  template restarts its server after any instance restart, e.g. after the spend guard stops it), W&B on without a
+  key (training would wait for input forever in tmux), HF token that is read-only (publishing would fail hours in).
+- New `pipeline.sh clean [--samples]`: stops Vast's vLLM service and leftover GPU processes, removes /tmp pull
+  archives, optionally deletes rehearsal runs; refuses while a training/eval step runs; never touches full runs.
+- train_sft: a merge-only re-run (adapter restored from the hub) no longer overwrites resolved_config.json, which
+  holds the original git commit and data hash of Arm 1.
+- Gate 3 minimum (150 in-window prompts) moved from filter_pool.py to configs/filter.yaml min_in_window.
+- pull_results.ps1 deletes its /tmp archive on the GPU machine after download; its hub check ignores sft_run/smoke.
+- Each publish writes logs/publish_<time>.log and reports "upload + check N s": the rehearsal measures this host's
+  upload speed, which decides how long each publish pauses the real run.
+
+## Update 13 Dec 07:30 — independent review (LLM as judge): GO, 0 blockers, real-run readiness 8/10
+
+A separate reviewer with no access to this work's history read every file, ran the tests and the dry stage with
+stand-ins, and checked the hf 2.2.0 CLI. No blockers. Six should-fix items, all fixed and re-tested:
+- S1 (could corrupt the ablation silently): the integrity check compared only the FIRST launch of each arm, so a
+  `git pull` or a changed setting between a crash and its resume went unnoticed. Every launch now records its config;
+  the check requires identical code and settings (bar the allowed per-arm keys) across all launches of both arms.
+- S2: `clean` only stops GPU processes that are python/vllm (nvidia-smi may list host PIDs in a container).
+- S3: filter skips only when both the filtered pool and summary.json exist (summary is written last).
+- S4: last hardcoded numbers moved to configs: watch_run flat/stall rules (monitor.flat_after_frac,
+  stall_checkpoints, stall_grace_s, grpo.save_steps), sql.gold_timeout_s, guard.max_loss_minutes,
+  ops.gpu_check max_util_pct/min_ram_gb/min_cpus, ops.gpu_busy_pct, ops.download_retries.
+- S5: the W&B key check applies only to training stages (dry, base, rl, arm*); the HF token check only to
+  publishing stages (dry, base, filter, rl, eval).
+- S6: `pipeline.sh publish` prints PUBLISH FAILED and exits 1 on an upload error.
+Left for the rehearsal (cannot be checked without a GPU): vLLM LoRA on Qwen3.5 linear-attention modules, TRL passing
+log_metric to reward functions (r_format/r_plan/r_exec in the health report), clean Qwen3.5 weight loading.

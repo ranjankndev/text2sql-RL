@@ -31,13 +31,19 @@ def integrity(cfg, base: str, treat: str) -> dict:
     if not all(p.exists() for p in runs.values()):
         return {"checked": False, "reason": f"missing {[str(p) for p in runs.values() if not p.exists()]}"}
     a, b = (json.loads(p.read_text()) for p in runs.values())
-    fa, fb = _flat(a["config"]), _flat(b["config"])
-    diff = sorted(k for k in set(fa) | set(fb) if fa.get(k) != fb.get(k) and k not in ALLOWED_DIFF)
-    commits = {k: (r.get("git") or {}).get("commit") for k, r in ((base, a), (treat, b))}
-    return {"checked": True, "same_train_file": a["train_file_sha256"] == b["train_file_sha256"],
-            "same_code": a["code_sha256"] == b["code_sha256"], "git_commits": commits,
-            "uncommitted_code": any((r.get("git") or {}).get("dirty") for r in (a, b)), "unexpected_config_differences": diff,
-            "ok": a["train_file_sha256"] == b["train_file_sha256"] and a["code_sha256"] == b["code_sha256"] and not diff}
+    ref = _flat(a["config"])
+    # every launch of both arms (first start and each resume) must match: a `git pull` between a crash and its resume
+    # would otherwise train part of one arm on different code or settings
+    launches = [(arm, i, l) for arm, r in ((base, a), (treat, b)) for i, l in enumerate(r.get("launches") or [r])]
+    codes = {l["code_sha256"] for _, _, l in launches} | {a["code_sha256"], b["code_sha256"]}
+    diff = sorted({f"{arm}#{i}:{k}" for arm, i, l in launches for f in [_flat(l.get("config") or (a if arm == base else b)["config"])]
+                   for k in set(ref) | set(f) if ref.get(k) != f.get(k) and k not in ALLOWED_DIFF})
+    commits = {k: sorted({(l.get("git") or {}).get("commit") for l in (r.get("launches") or [r])} - {None})
+               for k, r in ((base, a), (treat, b))}
+    same_file = a["train_file_sha256"] == b["train_file_sha256"]
+    return {"checked": True, "same_train_file": same_file, "same_code": len(codes) == 1, "launches": len(launches),
+            "git_commits": commits, "uncommitted_code": any((l.get("git") or {}).get("dirty") for _, _, l in launches),
+            "unexpected_config_differences": diff, "ok": same_file and len(codes) == 1 and not diff}
 
 
 def extra(ap):
